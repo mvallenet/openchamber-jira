@@ -1,0 +1,45 @@
+{
+  "name": "openchamber-jira",
+  "version": "1.2.1",
+  "private": true,
+  "description": "Jira Software Data Center boards, manual editing and chat handoff for local OpenChamber.",
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": { "openchamber": ">=2.12.1" },
+    "contributes": {
+      "panel": { "id": "jira", "name": "Jira", "icon": "icon.svg", "entry": "panel/index.html" },
+      "page": true,
+      "service": { "entry": "service/main.js", "runtime": "host" },
+      "settings": [{
+        "title": "Jira Software Data Center",
+        "fields": [
+          { "id": "site", "type": "text", "label": "Site URL", "description": "Canonical HTTPS address including the context path, e.g. https://issues.example.org/jira. Changing sites requires a new token." },
+          { "id": "pat", "type": "text", "label": "Personal access token", "secret": true },
+          { "id": "planning", "type": "text", "label": "DOM planning projects", "description": "Comma-separated project keys that use quarter, low and draft labels for Epics. Leave blank for standard Jira rules." }
+        ]
+      }]
+    }
+  },
+  "scripts": {
+    "build": "bun node_modules/@openchamber/sdk/scripts/bundle-guest.ts --node service/main.ts service/main.js && bun node_modules/@openchamber/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js",
+    "check": "bun node_modules/@openchamber/sdk/scripts/check-guest.ts .",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.ts",
+    "verify": "npm run check && npm run typecheck && npm test",
+    "package": "npm run build && node scripts/package.mjs",
+    "setup:e2e": "node scripts/setup.mjs",
+    "smoke": "npm run package && node scripts/scenario.ts --smoke",
+    "e2e": "npm run package && node scripts/scenario.ts",
+    "demo": "npm run package && node scripts/scenario.ts --demo"
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "2.12.1",
+    "@types/node": "24.10.1",
+    "bun": "1.5.0",
+    "parse5": "8.1.1",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
+  },
+  "allowScripts": { "bun@1.5.0": true }
+}

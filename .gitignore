@@ -3,6 +3,4 @@ node_modules/
 dist/
 test-results/logs/
 test-results/failure.png
-panel/main.js
-service/main.js
 .DS_Store
