@@ -1,0 +1,8 @@
+node_modules/
+.verify/
+dist/
+test-results/logs/
+test-results/failure.png
+panel/main.js
+service/main.js
+.DS_Store
