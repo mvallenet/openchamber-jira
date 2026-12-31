@@ -85,10 +85,15 @@ td, th { text-align: left; vertical-align: top; border: 1px solid var(--oc-borde
 .issues thead { position: sticky; top: -14px; background: var(--oc-bg) }
 th[aria-sort="ascending"]::after { content: '↑' }
 th[aria-sort="descending"]::after { content: '↓' }
-.groups, .detail, main > :is(h1,p) { max-width: 900px; margin: 0 auto }
-.groups section, .comment { border-bottom: 1px solid var(--oc-border); padding: 12px 0 }
-.groups h2 button { font-weight: 600; color: var(--oc-primary-text) }
-.groups .row > button, .children .row > button { flex: 1 1 140px }
+.epics, .detail, main > :is(h1,p) { max-width: 900px; margin: 0 auto }
+.epics button { width: 100%; gap: 12px; padding: 13px 10px; flex-wrap: nowrap }
+.epics button + button { border-top-color: var(--oc-border) }
+.epics .key { flex: 0 0 7em }
+.epic-title { flex: 1; min-width: 0 }
+.epic-title small { display: block }
+.epics button::after { content: ''; width: 6px; height: 6px; border: solid var(--oc-muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg) }
+.comment { border-bottom: 1px solid var(--oc-border); padding: 12px 0 }
+.children .row > button { flex: 1 1 140px }
 .detail { padding-bottom: 25px }
 .detail h1 { margin: .5em 0 .8em; font-size: 1.6em }
 .detail h2 { margin: 1.15em 0 .6em }

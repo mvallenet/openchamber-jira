@@ -97,6 +97,7 @@ export async function simulator(single = false) {
     issue.fields.subtasks = [{ key: 'DOM-9', fields: { summary: 'Check the footer' } }];
     for (const row of [
       sample('DOM-10', 'Release readiness', 1, sam, '2'), sample('DOM-11', 'Empty Epic', 0, sam, '2'),
+      sample('DOM-12', 'Migrate the customer portal', 3, sam, '2'),
       sample('DOM-2', 'Update the service map', 3, me, '1', 'DOM-10'), sample('DOM-3', 'Verify rollback', 3, sam, '1', 'DOM-10'),
       sample('DOM-4', 'Publish metrics', 3, sam, '1', 'DOM-10'), sample('DOM-5', 'Audit the test plan', 3, sam, '1', 'DOM-10'),
       sample('DOM-6', 'Archive the previous release', 3, sam, '1', 'DOM-10'), sample('DOM-7', 'Sign off builds', 3, sam, '1', 'DOM-10'),
@@ -107,6 +108,7 @@ export async function simulator(single = false) {
     rows.get('DOM-9')!.fields.issuetype.subtask = true;
     rows.get('DOM-50')!.fields.description = 'Large issue 🚀\n'.repeat(1450);
     rows.get('DOM-10')!.fields.labels.push('2026Q4');
+    rows.get('DOM-12')!.fields[epicName] = 'Customer portal';
     messages.set('DOM-1', [
       { ...message('301', 'Check *staging* first.'), renderedBody: `<p>Check <strong>staging</strong> first.</p><a href="${wikiLink}">Runbook</a>`,
         visibility: { type: 'role', value: 'Developers' } },
@@ -148,11 +150,17 @@ export async function simulator(single = false) {
     };
     const issues = (items: Row[], cap = 100) => {
       if (jql.includes('statusCategory != Done')) items = items.filter(i => i.fields.status.statusCategory.key !== 'done');
+      if (jql.includes('issuetype != Epic')) items = items.filter(i => i.fields.issuetype.name !== 'Epic');
+      if (jql.includes('(issuetype = Epic OR cf[17891] is not EMPTY)'))
+        items = items.filter(i => i.fields.issuetype.name === 'Epic' || i.fields[link]);
       if (jql.includes('assignee = currentUser()')) items = items.filter(i => i.fields.assignee?.key === me.key);
       const ids = /status in \(([\d,]+)\)/.exec(jql)?.[1].split(',');
       if (ids) items = items.filter(i => ids.includes(i.fields.status.id));
       return page(cards(items), 'issues', cap);
     };
+    const epics = (items: Row[], omitKey = false) => page(items.filter(i => i.fields.issuetype.name === 'Epic')
+      .map(({ id, key, fields: f }) => ({ id: Number(id), key: omitKey ? undefined : key,
+        summary: f.summary, name: f[epicName], done: f.status.statusCategory.key === 'done' })), 'values', 100);
     const success = (data?: unknown) => {
       if (config.dropResponse) return res.destroy();
       if (!data) return res.writeHead(204).end();
@@ -173,6 +181,11 @@ export async function simulator(single = false) {
         return page(choices.filter(b => b.name.toLowerCase().includes(name)));
       }
       case '/board/2': return json(boards[1]);
+      case '/board/1/epic': return epics([...rows.values()]);
+      case '/board/2/epic': return epics(select('DOM-10'));
+      case '/board/3/epic': return epics(select('DOM-11'), true);
+      case '/board/5/epic': return epics([]);
+      case '/board/1/issue': return issues([...rows.values()]);
       case '/board/3/sprint': return page([]);
       case '/board/1/sprint': return page(url.searchParams.get('state') === 'future' ? [{ id: 43, name: 'Sprint 43' }] :
         [{ id: 42, name: 'Sprint 42' }, ...single ? [] : [{ id: 44, name: 'Operations' }, { id: 45, name: 'Docs' }]]);
@@ -184,19 +197,24 @@ export async function simulator(single = false) {
       case '/board/3/backlog': case '/board/2/backlog': return issues(select('DOM-51'));
       case '/board/5/issue': return issues([]);
       case '/board/2/issue':
-        if (!jql.includes('(fixVersion in unreleasedVersions() OR fixVersion is EMPTY)')) return json({}, 400);
+        if (!jql.includes('issuetype = Epic') && !jql.includes('(fixVersion in unreleasedVersions() OR fixVersion is EMPTY)')) return json({}, 400);
         return issues(select('DOC-1', 'DOC-2', 'DOC-3', 'DOM-1', 'DOM-6', 'DOM-7', 'DOM-8', 'DOM-50'));
+      case '/board/7/epic':
       case '/board/7/issue':
       case '/board/7/backlog':
         if (!large.size) for (let i = 1; i <= 5000; i++) {
-          const item = sample(`BIG-${i}`, `Large board issue ${i}`, i <= 4755 ? 3 : i <= 4875 ? 4 : 5 + i % 3);
+          const item = sample(`BIG-${i}`, `Large board issue ${i}`, i <= 4755 ? 3 : i <= 4875 ? 4 : 5 + i % 3,
+            sam, i <= 4755 && i % 47 === 0 ? '2' : '1');
           large.set(item.key, item);
         }
+        if (path.endsWith('/epic')) return epics([...large.values()]);
         return issues([...large.values()].filter(r => path.endsWith('issue') || r.fields.status.id === '14'));
       case '/jira/secure/attachment/88/chart.png':
         return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
       case '/jira/secure/attachment/89/private.png': return json({}, 403);
       case '/search': {
+        const ids = /^id in \(([\d,]+)\)$/.exec(jql)?.[1].split(',');
+        if (ids) return page([...rows.values()].filter(r => ids.includes(r.id)).map(({ id, key }) => ({ id, key })), 'issues');
         if (url.searchParams.get('maxResults') !== '0') return json({ issues: [...rows.values()] });
         const parent = /^cf\[17891\] = (\w+-\d+) AND issuetype in standardIssueTypes\(\)/.exec(jql)?.[1];
         if (!parent) return json({}, 400);

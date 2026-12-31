@@ -1,4 +1,4 @@
-import { isMine, type Card, type Reference, type Transition, type Work } from '../shared.ts';
+import { isMine, type BoardPage, type Card, type Epic, type Reference, type Status, type Transition } from '../shared.ts';
 import { move } from './forms.ts';
 import { button, call, current, el, main, report, row } from './ui.ts';
 
@@ -20,7 +20,7 @@ function card(issue: Card, open: Open) {
   return b;
 }
 
-function kanban(work: Work, items: Card[], open: Open, reload: Open) {
+function kanban(statuses: Iterable<Status>, items: Card[], open: Open, reload: Open) {
   const board = el('div', '', 'kanban');
   let drag: { issue: Card; actions: Promise<Transition[]> } | undefined;
   let scroll = 0;
@@ -47,7 +47,7 @@ function kanban(work: Work, items: Card[], open: Open, reload: Open) {
   };
   board.ondragend = end;
   board.ondragleave = e => { if (!board.contains(e.relatedTarget as Node | null)) speed = 0; };
-  for (const status of work.statuses) {
+  for (const status of statuses) {
     const column = el('section', '', 'column');
     const name = status.name || `Status ${status.id}`;
     column.dataset.status = status.id;
@@ -139,30 +139,39 @@ function list(items: Card[], open: Open) {
   render();
   return table;
 }
-function epics(work: Work, items: Card[], open: Open) {
-  const wrapper = el('div', '', 'groups');
-  const groups = new Map<string, Card[]>();
-  for (const item of items) {
-    const parent = item.type === 'Epic' ? item.key : item.epic?.key ?? '';
-    if (!groups.has(parent)) groups.set(parent, []);
-    if (item.type !== 'Epic') groups.get(parent)!.push(item);
-  }
-  for (const [key, children] of groups) {
-    const group = el('section');
-    const parent = work.items.find(i => i.key === key) ?? children[0]?.epic;
-    const title = el('h2');
-    if (parent) title.append(link(parent, open));
-    else title.textContent = 'No Epic';
-    group.append(title);
-    for (const child of children) group.append(row(link(child, open), el('small', child.status.name, 'end')));
-    if (!children.length) group.append(el('small', 'No children in this view'));
-    wrapper.append(group);
+function epics(items: Iterable<Epic>, open: Open) {
+  const wrapper = el('div', '', 'epics');
+  for (const epic of items) {
+    const b = link(epic, open, 'plain row');
+    const title = el('span', '', 'epic-title');
+    title.append(el('strong', epic.summary));
+    if (epic.name && epic.name !== epic.summary) title.append(el('small', epic.name));
+    b.replaceChildren(el('span', epic.key, 'key'), title);
+    if (epic.done) b.append(el('small', 'Done', 'pill'));
+    wrapper.append(b);
   }
   return wrapper;
 }
-export function boardView(work: Work, view: View, mine: boolean, open: Open, reload: Open) {
-  const items = mine ? work.items.filter(i => isMine(i, current.connection!.user)) : work.items;
-  if (!items.length) return el('p', work.partial ? 'No issues in the partial result.' :
-    mine ? 'No issues assigned to you in this view.' : 'No issues in this view.', 'empty');
-  return view === 'List' ? list(items, open) : view === 'Epics' ? epics(work, items, open) : kanban(work, items, open, reload);
+export function boardView(pages: BoardPage[], view: View, mine: boolean, open: Open, reload: Open) {
+  const directory = new Map<string, Epic>();
+  const cards = new Map<string, Card>();
+  const statuses = new Map<string, Status>();
+  for (const page of pages) {
+    if ('statuses' in page) {
+      for (const s of page.statuses) statuses.set(s.id, s);
+      for (const i of page.items) if (!mine || isMine(i, current.connection!.user)) cards.set(i.id, i);
+    } else for (const epic of page.items) directory.set(epic.key, epic);
+  }
+  const count = view === 'Epics' ? directory.size : cards.size;
+  if (!count) {
+    const noun = view === 'Epics' ? 'Epics' : 'issues';
+    const text = pages.some(p => p.partial) ? `No ${noun} in the partial result.` :
+      mine && view === 'Epics' ? 'No Epics with work assigned to you.' :
+      `No ${noun}${mine ? ' assigned to you' : ''} in this view.`;
+    return { count, node: el('p', text, 'empty') };
+  }
+  const items = [...cards.values()];
+  const node = view === 'List' ? list(items, open) : view === 'Epics' ? epics(directory.values(), open) :
+    kanban(statuses.values(), items, open, reload);
+  return { node, count };
 }

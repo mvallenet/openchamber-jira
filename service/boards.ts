@@ -1,5 +1,5 @@
-import type { Board, Card, Status, Work } from '../shared.ts';
-import { agile, api, check, id, invalid, Jira, offset } from './http.ts';
+import type { Board, BoardPage, Card, Epic, Status, Work } from '../shared.ts';
+import { agile, api, check, id, invalid, Jira, key, offset } from './http.ts';
 import { cards, epicField } from './read.ts';
 
 const activeName = (name = '') => /^(todo|ready|inprogress|doing|indevelopment|needs?review|inreview|review)$/i.test(name.replace(/[\s_-]+/g, ''));
@@ -10,12 +10,50 @@ export async function boards(jira: Jira, name: unknown = '', startAt?: unknown) 
   return { ...page, items: page.items.map(({ id, name, type }) => ({ id, name, type })) };
 }
 
-export async function work(jira: Jira, input: Record<string, unknown>): Promise<Work> {
+async function epics(jira: Jira, path: string, mine: boolean, startAt: number, cursor?: unknown) {
+  const source = `${path}/${mine ? 'issue' : 'epic'}`;
+  check(cursor === undefined || cursor === source, 'Board changed. Refresh to reload the first page.', 409);
+  if (mine) {
+    // Board epics have no assignee filter. Retain the parents of work assigned to me, too.
+    const field = await epicField(jira);
+    let jql = 'assignee = currentUser()';
+    if (field) jql += ` AND (issuetype = Epic OR cf[${field.slice('customfield_'.length)}] is not EMPTY)`;
+    const page = await cards(jira, source, field, jql, startAt, 100);
+    const matches = new Map<string, Epic>();
+    for (const issue of page.items) {
+      if (issue.type === 'Epic') matches.set(issue.key, { key: issue.key, summary: issue.summary });
+      else if (issue.epic && !matches.has(issue.epic.key)) matches.set(issue.epic.key, issue.epic);
+    }
+    return { items: [...matches.values()], partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
+  }
+  const page = await jira.pages<{ id: number; key?: string; summary: string; name?: string; done?: boolean }>(
+    source, 'values', {}, startAt, 100);
+  // Older Data Center versions can omit keys from the board's Epic directory.
+  const missing = page.items.filter(e => !e.key).map(e => id(e.id));
+  const keys = new Map<string, string>();
+  if (missing.length) {
+    const refs = await jira.pages<{ id: string; key: string }>(`${api}/search`, 'issues',
+      { jql: `id in (${missing})`, fields: 'key' }, 0, missing.length);
+    for (const ref of refs.items) keys.set(id(ref.id), key(ref.key));
+    page.partial ||= refs.partial;
+  }
+  const items: Epic[] = [];
+  for (const epic of page.items) {
+    const ref = epic.key || keys.get(String(epic.id));
+    if (!ref) { page.partial = true; continue; }
+    items.push({ key: key(ref), summary: epic.summary || epic.name || '', name: epic.name, done: epic.done });
+  }
+  return { items, partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
+}
+
+export async function work(jira: Jira, input: Record<string, unknown>): Promise<BoardPage> {
   const path = `${agile}/board/${id(input.board)}`;
-  const backlog = input.backlog === true, epics = input.epics === true;
+  const backlog = input.backlog === true, view = input.view ?? 'Kanban';
   const cursor = input.cursor;
   check(cursor === undefined || (cursor && typeof cursor === 'object' && 'source' in cursor && 'startAt' in cursor));
   let startAt = offset(cursor?.startAt);
+  if (view === 'Epics') return epics(jira, path, input.mine === true, startAt, cursor?.source);
+  check(view === 'Kanban' || view === 'List');
   const [config, all, field] = await Promise.all([
     jira.get(`${path}/configuration`), jira.get(`${api}/status`), epicField(jira),
   ]);
@@ -43,8 +81,8 @@ export async function work(jira: Jira, input: Record<string, unknown>): Promise<
   let partial = false;
   let scope = backlog ? 'Backlog' : 'Current work';
   let warning: string | undefined;
-  const clauses: string[] = [];
-  if (!epics) clauses.push('statusCategory != Done');
+  const clauses = ['statusCategory != Done'];
+  if (view === 'Kanban') clauses.push('issuetype != Epic');
   if (input.mine === true) clauses.push('assignee = currentUser()');
   const type = config.type ?? (await jira.get(path)).type;
   if (backlog) sources.push({ path: `${path}/backlog` });
@@ -63,10 +101,10 @@ export async function work(jira: Jira, input: Record<string, unknown>): Promise<
     if (!queued.size) warning = 'Jira may include backlog work in these board results.';
   }
 
-  const tiers = epics ? [] : [active, queued].filter(ids => ids.size);
+  const tiers = [active, queued].filter(ids => ids.size);
   if (!tiers.length) tiers.push(new Set());
   const queries = tiers.flatMap(ids => sources.map(s => ({
-    ...s, ids, source: `${s.path}:${[...ids]}`,
+    ...s, ids, source: `${view}:${s.path}:${[...ids]}`,
     jql: [...clauses, ids.size && `status in (${[...ids]})`].filter(Boolean).join(' AND '),
   })));
   const first = cursor ? queries.findIndex(q => q.source === cursor.source) : 0;
@@ -79,7 +117,7 @@ export async function work(jira: Jira, input: Record<string, unknown>): Promise<
     const page = await cards(jira, q.path, field, q.jql, startAt, remaining);
     remaining -= page.items.length;
     for (const issue of page.items) {
-      if (!epics && issue.status.statusCategory?.key === 'done') continue;
+      if (issue.status.statusCategory?.key === 'done' || (view === 'Kanban' && issue.type === 'Epic')) continue;
       if (q.ids.size && !q.ids.has(issue.status.id)) continue;
       if (!unique.has(issue.id)) unique.set(issue.id, { ...issue, sprint: q.sprint });
       statuses.set(issue.status.id, issue.status);

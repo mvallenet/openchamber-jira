@@ -66,7 +66,7 @@ export async function launch({ headed, logs, reply, settings, installPath }) {
       if ((await res.text()).includes(settings.pat)) throw new Error('Host returned the secret setting');
     };
     await api('', 'POST', { path: resolve(installPath) });
-    await api('/jira/capabilities', 'PUT', { granted: ['service', 'prompt'] });
+    await api('/jira/capabilities', 'PUT', { granted: ['service'] });
     for (const [id, value] of Object.entries(settings))
       await api('/jira/settings', 'PATCH', { id, value, secret: id === 'pat' });
     const { sessionId } = stand.cli(['create', '--title', 'Sprint planning']);

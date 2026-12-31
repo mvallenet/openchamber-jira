@@ -9019,12 +9019,53 @@ async function boards(jira, name = "", startAt) {
   const page = await jira.pages(`${agile}/board`, "values", name ? { name } : {}, offset(startAt), 100);
   return { ...page, items: page.items.map(({ id, name, type }) => ({ id, name, type })) };
 }
+async function epics(jira, path, mine, startAt, cursor) {
+  const source = `${path}/${mine ? "issue" : "epic"}`;
+  check(cursor === undefined || cursor === source, "Board changed. Refresh to reload the first page.", 409);
+  if (mine) {
+    const field = await epicField(jira);
+    let jql = "assignee = currentUser()";
+    if (field)
+      jql += ` AND (issuetype = Epic OR cf[${field.slice("customfield_".length)}] is not EMPTY)`;
+    const page = await cards(jira, source, field, jql, startAt, 100);
+    const matches = new Map;
+    for (const issue of page.items) {
+      if (issue.type === "Epic")
+        matches.set(issue.key, { key: issue.key, summary: issue.summary });
+      else if (issue.epic && !matches.has(issue.epic.key))
+        matches.set(issue.epic.key, issue.epic);
+    }
+    return { items: [...matches.values()], partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
+  }
+  const page = await jira.pages(source, "values", {}, startAt, 100);
+  const missing = page.items.filter((e) => !e.key).map((e) => id(e.id));
+  const keys = new Map;
+  if (missing.length) {
+    const refs = await jira.pages(`${api}/search`, "issues", { jql: `id in (${missing})`, fields: "key" }, 0, missing.length);
+    for (const ref of refs.items)
+      keys.set(id(ref.id), key(ref.key));
+    page.partial ||= refs.partial;
+  }
+  const items = [];
+  for (const epic of page.items) {
+    const ref = epic.key || keys.get(String(epic.id));
+    if (!ref) {
+      page.partial = true;
+      continue;
+    }
+    items.push({ key: key(ref), summary: epic.summary || epic.name || "", name: epic.name, done: epic.done });
+  }
+  return { items, partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
+}
 async function work(jira, input) {
   const path = `${agile}/board/${id(input.board)}`;
-  const backlog = input.backlog === true, epics = input.epics === true;
+  const backlog = input.backlog === true, view = input.view ?? "Kanban";
   const cursor = input.cursor;
   check(cursor === undefined || cursor && typeof cursor === "object" && "source" in cursor && "startAt" in cursor);
   let startAt = offset(cursor?.startAt);
+  if (view === "Epics")
+    return epics(jira, path, input.mine === true, startAt, cursor?.source);
+  check(view === "Kanban" || view === "List");
   const [config, all, field] = await Promise.all([
     jira.get(`${path}/configuration`),
     jira.get(`${api}/status`),
@@ -9058,9 +9099,9 @@ async function work(jira, input) {
   let partial = false;
   let scope = backlog ? "Backlog" : "Current work";
   let warning;
-  const clauses = [];
-  if (!epics)
-    clauses.push("statusCategory != Done");
+  const clauses = ["statusCategory != Done"];
+  if (view === "Kanban")
+    clauses.push("issuetype != Epic");
   if (input.mine === true)
     clauses.push("assignee = currentUser()");
   const type = config.type ?? (await jira.get(path)).type;
@@ -9081,13 +9122,13 @@ async function work(jira, input) {
     if (!queued.size)
       warning = "Jira may include backlog work in these board results.";
   }
-  const tiers = epics ? [] : [active, queued].filter((ids) => ids.size);
+  const tiers = [active, queued].filter((ids) => ids.size);
   if (!tiers.length)
     tiers.push(new Set);
   const queries = tiers.flatMap((ids) => sources.map((s) => ({
     ...s,
     ids,
-    source: `${s.path}:${[...ids]}`,
+    source: `${view}:${s.path}:${[...ids]}`,
     jql: [...clauses, ids.size && `status in (${[...ids]})`].filter(Boolean).join(" AND ")
   })));
   const first = cursor ? queries.findIndex((q) => q.source === cursor.source) : 0;
@@ -9103,7 +9144,7 @@ async function work(jira, input) {
     const page = await cards(jira, q.path, field, q.jql, startAt, remaining);
     remaining -= page.items.length;
     for (const issue of page.items) {
-      if (!epics && issue.status.statusCategory?.key === "done")
+      if (issue.status.statusCategory?.key === "done" || view === "Kanban" && issue.type === "Epic")
         continue;
       if (q.ids.size && !q.ids.has(issue.status.id))
         continue;

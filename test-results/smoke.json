@@ -5,6 +5,8 @@
   "install": "zip",
   "jiraRequests": 33,
   "providerRequests": 1,
+  "manualSends": 1,
+  "providerRequestsBeforeSend": 0,
   "exactHandoff": true,
   "manualWriteRequests": 0,
   "handoffWrites": 0,

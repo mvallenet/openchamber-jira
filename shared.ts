@@ -9,6 +9,8 @@ export type Card = Reference & {
   assignee: User | null; priority: string; epic?: Reference; sprint?: string;
 };
 export type Work = Page<Card, { source: string; startAt: number }> & { statuses: Status[]; scope: string; warning?: string };
+export type Epic = Reference & { name?: string; done?: boolean };
+export type BoardPage = Work | Page<Epic, Work['next']>;
 export type Children = Page<Card> & { progress?: { done: number; total: number } };
 export type Content = { source: string; html: string };
 export type Comment = Content & {

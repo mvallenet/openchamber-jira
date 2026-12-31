@@ -1,7 +1,7 @@
 import { applyHostReady } from '@openchamber/sdk/ui';
-import { isMine, type Board, type Connection, type Issue, type Page, type Work } from '../shared.ts';
+import type { Board, BoardPage, Connection, Issue, Page } from '../shared.ts';
 import { boardView, type View } from './board.ts';
-import { initialPrompt, trackTurn, transmit } from './chat.ts';
+import { draftIssue, initialPrompt, trackTurn } from './chat.ts';
 import { capture, clearDetail, detail } from './detail.ts';
 import { checkConflict, createIssue } from './forms.ts';
 import { boardPicker } from './picker.ts';
@@ -13,7 +13,7 @@ let list: Page<Board> = { items: [], partial: false };
 let board: Board | undefined;
 let backlog = false, mine = false;
 let view: View = 'Kanban';
-const pages: Work[] = [];
+const pages: BoardPage[] = [];
 let reading: Issue | undefined;
 let back = { left: 0, top: 0, key: '' };
 const chat = el('small');
@@ -68,7 +68,7 @@ async function globalPrompt() {
   input.value = typeof saved === 'string' ? saved : initialPrompt;
   const body = el('div');
   body.append(label('Global prompt', input), el('small', 'Shared by both layouts and every Jira project. The saved issue follows on the next line.'));
-  popup('Send to agent', body, button('Save prompt', async () => {
+  popup('Chat draft', body, button('Save prompt', async () => {
     if (!input.value.trim() || input.value.trim().length > 16_000) throw new Error('Enter a prompt of up to 16,000 characters.');
     await host.storage.set(promptKey, input.value.trim());
     close();
@@ -83,6 +83,7 @@ function controls() {
     await load();
   });
   const period = select('Work', [['current', 'Current work'], ['backlog', 'Backlog']], backlog ? 'backlog' : 'current');
+  period.hidden = view === 'Epics';
   period.onchange = () => { backlog = period.value === 'backlog'; void load().catch(report); };
   const filter = el('input');
   filter.type = 'checkbox';
@@ -94,11 +95,9 @@ function controls() {
   views.classList.add('views');
   for (const name of ['Kanban', 'List', 'Epics'] as const) {
     const b = button(name, () => {
-      const reload = (name === 'Epics') !== (view === 'Epics');
+      if (name === view) return;
       view = name;
-      if (reload) return load();
-      for (const item of views.children) item.setAttribute('aria-pressed', String(item === b));
-      renderBoard();
+      return load();
     }, 'plain');
     b.setAttribute('aria-pressed', String(view === name));
     views.append(b);
@@ -118,14 +117,14 @@ function restore(pos: typeof back) {
 }
 function renderBoard(pos?: typeof back) {
   if (!pages.length || reading) return;
-  const data = { ...pages[0], next: pages.at(-1)?.next, partial: pages.some(p => p.partial),
-    items: [...new Map(pages.flatMap(p => p.items.map(i => [i.id, i] as const))).values()],
-    statuses: [...new Map(pages.flatMap(p => p.statuses.map(s => [s.id, s] as const))).values()] };
-  const count = mine ? data.items.filter(i => isMine(i, current.connection!.user)).length : data.items.length;
-  more.hidden = !data.next;
-  scope.textContent = [data.scope, `${count} ${count === 1 ? 'issue' : 'issues'}${data.next ? ' loaded' : ''}`,
-    (data.partial || list.partial) && 'Partial data', data.warning].filter(Boolean).join(' · ');
-  main.replaceChildren(boardView(data, view, mine, open, key => refresh(undefined, pageFor(key))));
+  const first = pages[0], next = pages.at(-1)?.next;
+  const { node, count } = boardView(pages, view, mine, open, key => refresh(undefined, pageFor(key)));
+  const noun = view === 'Epics' ? 'Epic' : 'issue';
+  more.hidden = !next;
+  scope.textContent = ['scope' in first ? first.scope : 'Whole board',
+    `${count} ${noun}${count === 1 ? '' : 's'}${next ? ' loaded' : ''}`,
+    (pages.some(p => p.partial) || list.partial) && 'Partial data', 'warning' in first && first.warning].filter(Boolean).join(' · ');
+  main.replaceChildren(node);
   if (pos) restore(pos);
   else main.scrollTo(0, 0);
 }
@@ -163,8 +162,8 @@ async function open(key: string) {
   main.replaceChildren(detail(issue, mine, open, refresh));
   main.scrollTo(0, 0);
   main.focus({ preventScroll: true });
-  footer.replaceChildren(button('Send to agent', send, 'primary'), chat, button('Global prompt', globalPrompt, 'plain end'),
-    el('small', 'Sends this issue and readable comments to your configured AI provider immediately.', 'wide'));
+  footer.replaceChildren(button('Add to chat draft', addToDraft, 'primary'), chat, button('Global prompt', globalPrompt, 'plain end'),
+    el('small', 'Includes readable comments. Review the draft in chat before you send it.', 'wide'));
 }
 async function manualRefresh() {
   notice();
@@ -188,7 +187,7 @@ async function refresh(created?: string, page = 0) {
     if (!issue) {
       if (!board) return;
       const cursor = pages[page - 1]?.next;
-      const latest = await call<Work>('/work', { board: board.id, backlog, epics: view === 'Epics', mine, cursor });
+      const latest = await call<BoardPage>('/work', { board: board.id, backlog, view, mine, cursor });
       if (stale() || JSON.stringify(pages[page]) === JSON.stringify(latest)) return;
       if (JSON.stringify(pages[page]?.next) !== JSON.stringify(latest.next)) pages.length = page;
       pages[page] = latest;
@@ -212,15 +211,15 @@ async function refresh(created?: string, page = 0) {
   }
 }
 
-async function send() {
+async function addToDraft() {
   const issue = reading!;
-  const cli = await transmit(issue, () => ({ revision: navigation + chatRevision, session: current.session?.id,
-    directory: current.directory, busy: current.session?.busy }), async () => {
+  const cli = await draftIssue(issue, () => ({ revision: navigation + chatRevision, session: current.session?.id,
+    directory: current.directory }), async () => {
     const prompt = await host.storage.get(promptKey);
     const fresh = await call<Issue>('/handoff', { key: issue.key });
     return { fresh, prompt: typeof prompt === 'string' ? prompt : initialPrompt };
-  }, text => host.prompt({ text, send: true }));
-  notice(cli ? 'Sent a Jira CLI retrieval request.' : 'Sent to agent.');
+  }, host.compose);
+  notice(`Added ${cli ? 'a Jira CLI retrieval request' : issue.key} to the draft. Review it in chat before sending.`);
 }
 
 let visible = false, activity = Date.now();

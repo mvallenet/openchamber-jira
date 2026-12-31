@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { operations } from '../service/operations.ts';
 import { destination } from '../service/http.ts';
-import { planLabels, type Board, type Children, type Connection, type Form, type Issue, type Page, type Saved, type Work } from '../shared.ts';
+import { planLabels, type Board, type Children, type Connection, type Epic, type Form, type Issue, type Page, type Saved, type Work } from '../shared.ts';
 import { simulator, statuses } from './simulator.ts';
 
 async function setup(t: TestContext) {
@@ -103,17 +103,21 @@ test('board and Epic reads paginate, deduplicate, handle parallel sprints and ex
   const { sim, call, issue } = await setup(t);
   assert.equal((await call<Page<Board>>('/boards')).items.length, 7);
   const current = await call<Work>('/work', { board: 1 });
-  assert.equal(current.items.length, 6);
-  assert(!current.items.some(i => i.status.statusCategory.key === 'done'));
-  assert.equal((await call<Work>('/work', { board: 1, epics: true })).items.length, 10);
+  assert.equal(current.items.length, 5);
+  assert(!current.items.some(i => i.status.statusCategory.key === 'done' || i.type === 'Epic'));
   assert.deepEqual((await call<Work>('/work', { board: 1, mine: true })).items.map(i => i.key), ['DOM-1']);
   assert.deepEqual(current.statuses.map(s => s.id), ['10', '11', '12', '13']);
   assert.equal(current.scope, 'Sprint 42 · Operations · Docs');
   const backlog = await call<Work>('/work', { board: 1, backlog: true });
-  assert.deepEqual(backlog.items.map(i => i.key), ['DOM-51', 'DOM-11', 'DOM-52']);
+  assert.deepEqual(backlog.items.map(i => i.key), ['DOM-51', 'DOM-52']);
   assert(sim.requests.filter(r => r.path.endsWith('/backlog') || r.path.endsWith('/43/issue'))
     .every(r => new URLSearchParams(r.query).get('jql')?.includes('statusCategory != Done')));
   assert((await call<Work>('/work', { board: 2 })).items.some(i => i.key === 'DOM-1'));
+  assert(sim.requests.filter(r => r.path.endsWith('/issue') || r.path.endsWith('/backlog'))
+    .every(r => new URLSearchParams(r.query).get('jql')?.includes('issuetype != Epic')));
+  const list = (backlog: boolean) => call<Work>('/work', { board: 1, view: 'List', backlog });
+  assert((await list(false)).items.some(i => i.key === 'DOM-10'));
+  assert((await list(true)).items.some(i => i.key === 'DOM-11'));
   const children = (await issue('DOM-10')).children!;
   assert.equal(children.partial, false);
   assert.equal(children.items.length, 8);
@@ -130,6 +134,25 @@ test('board and Epic reads paginate, deduplicate, handle parallel sprints and ex
   assert.equal(sim.writes().length, 0);
 });
 
+test('the Epic directory spans the board, includes Done and reads children only on opening an Epic', async t => {
+  const { sim, call, issue } = await setup(t);
+  const directory = (board: number, mine = false) => call<Page<Epic>>('/work', { board, view: 'Epics', mine });
+  const start = sim.requests.length;
+  const all = await directory(1);
+  assert.deepEqual(all.items.map(e => e.key), ['DOM-10', 'DOM-11', 'DOM-12']);
+  assert.equal(all.items[2].done, true);
+  assert.equal(all.items[2].name, 'Customer portal');
+  assert.deepEqual(sim.requests.slice(start).map(r => r.path), ['/board/1/epic']);
+  assert.deepEqual((await directory(1, true)).items, [{ key: 'DOM-10', summary: 'Release readiness' }]);
+  sim.rows.get('DOM-11')!.fields.assignee = sim.issue.fields.assignee;
+  assert.deepEqual((await directory(1, true)).items.map(e => e.key), ['DOM-10', 'DOM-11']);
+  assert.equal((await directory(2)).items.length, 1);
+  assert.equal((await directory(3)).items[0].key, 'DOM-11');
+  assert.deepEqual((await directory(5)).items, []);
+  assert(!sim.requests.some(r => r.path.startsWith('/epic/')));
+  assert.equal((await issue('DOM-10')).children?.items.length, 8);
+});
+
 test('5,000 issues: filter before paging, spend 100 rows at most, and continue into backlog last', async t => {
   const { sim, call } = await setup(t);
   const read = (cursor?: Work['next']) => call<Work>('/work', { board: 7, cursor });
@@ -140,7 +163,7 @@ test('5,000 issues: filter before paging, spend 100 rows at most, and continue i
   assert.deepEqual(new Set(first.items.map(i => i.status.name)), new Set(['To Do', 'In Progress', 'Need Review']));
   assert.equal(queries().length, 1);
   assert.equal(queries()[0].get('maxResults'), '100');
-  assert.match(queries()[0].get('jql')!, /statusCategory != Done AND \(fixVersion .* OR .*EMPTY\) AND status in \(15,16,17\)/);
+  assert.match(queries()[0].get('jql')!, /statusCategory != Done AND issuetype != Epic AND \(fixVersion .* OR .*EMPTY\) AND status in \(15,16,17\)/);
   const second = await read(first.next);
   assert.equal(second.items.length, 100);
   assert.equal(second.items.findIndex(i => i.status.id === '14'), 25);
@@ -149,16 +172,22 @@ test('5,000 issues: filter before paging, spend 100 rows at most, and continue i
   assert.equal(third.next, undefined);
   assert.equal(third.items.length, 45);
   assert.equal(new Set([...first.items, ...second.items, ...third.items].map(i => i.id)).size, 245);
-  const epics = await call<Work>('/work', { board: 7, epics: true });
+  const epics = await call<Page<Epic, Work['next']>>('/work', { board: 7, view: 'Epics' });
   assert.equal(epics.items.length, 100);
-  assert(epics.next && epics.items.every(i => i.status.id === '13'));
+  assert(epics.next && epics.items.every(i => i.done));
+  const last = await call<Page<Epic>>('/work', { board: 7, view: 'Epics', cursor: epics.next });
+  assert.deepEqual(last.items.map(i => i.key), ['BIG-4747']);
+  assert.equal(last.next, undefined);
+  assert.equal(queries().length, 4);
+  await assert.rejects(call('/work', { board: 7, view: 'Epics', cursor: first.next }), /Board changed/);
+  await assert.rejects(call('/work', { board: 7, view: 'List', cursor: first.next }), /Board changed/);
   await assert.rejects(call('/work', { board: 7, cursor: { ...first.next, startAt: -1 } }));
   await assert.rejects(call('/work', { board: 7, cursor: { source: 'other', startAt: 0 } }), /Board changed/);
 });
 
 test('a continuation can cross active sprints without resetting the 100-issue budget', async t => {
   const { sim, call } = await setup(t);
-  for (let i = 0; i < 96; i++) sim.extraSprint.push({ ...sim.issue, key: `EX-${i + 1}`, id: String(1000 + i) });
+  for (let i = 0; i < 97; i++) sim.extraSprint.push({ ...sim.issue, key: `EX-${i + 1}`, id: String(1000 + i) });
   const first = await call<Work>('/work', { board: 1 });
   assert.equal(first.items.length, 100);
   assert.equal(first.items.at(-1)?.sprint, 'Operations');

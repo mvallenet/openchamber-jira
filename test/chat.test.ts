@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Issue } from '../shared.ts';
-import { annotation, handoff, initialPrompt, trackTurn, transmit } from '../panel/chat.ts';
+import { annotation, draftIssue, handoff, initialPrompt, trackTurn } from '../panel/chat.ts';
 import { content, shareSource } from '../service/content.ts';
 
 const issue: Issue = {
@@ -27,33 +27,42 @@ test('default handoff measures the entire message in UTF-16, including quotes an
   assert.equal(handoff({ ...issue, comments: { items: [], partial: true } }, 'Different').cli, true);
 });
 
-test('a changing chat, directory, issue, connection or busy state prevents delivery', async () => {
-  let submissions = 0;
-  const send = async () => { submissions++; return { sent: 'sent' }; };
-  for (const change of [{ session: 'other' }, { session: undefined }, { directory: 'elsewhere' }, { busy: true }, { revision: 2 }]) {
-    const target = { session: 'chat', directory: 'here', busy: false, revision: 1 };
-    await assert.rejects(transmit(issue, () => ({ ...target }), async () => {
+const destination = () => ({ session: 'chat', directory: 'here', revision: 1 });
+const load = async () => ({ fresh: issue, prompt: initialPrompt });
+
+test('whole issues and CLI requests append to the draft without retrying an uncertain result', async () => {
+  const requests: unknown[] = [];
+  for (const partial of [false, true]) {
+    const fresh = { ...issue, comments: { items: [], partial } };
+    const cli = await draftIssue(issue, destination, async () => ({ fresh, prompt: 'Review' }), async request => {
+      requests.push(request);
+    });
+    assert.equal(cli, partial);
+    assert.deepEqual(requests.splice(0), [{ text: handoff(fresh, 'Review').text, mode: 'append' }]);
+  }
+  await assert.rejects(draftIssue(issue, destination, load, async request => {
+    requests.push(request);
+    throw new Error('timeout');
+  }), /unconfirmed/);
+  assert.equal(requests.length, 1);
+});
+
+test('a changing chat, directory, issue or connection leaves the draft unchanged', async () => {
+  let additions = 0;
+  const compose = async () => { additions++; };
+  for (const change of [{ session: 'other' }, { session: undefined }, { directory: 'elsewhere' }, { revision: 2 }]) {
+    const target = destination();
+    await assert.rejects(draftIssue(issue, () => ({ ...target }), async () => {
       Object.assign(target, change);
       return { fresh: issue, prompt: initialPrompt };
-    }, send), /Nothing sent/);
+    }, compose), /draft is unchanged/);
   }
-  const target = () => ({ session: 'chat', directory: 'here', revision: 1 });
-  const load = async () => ({ fresh: issue, prompt: initialPrompt });
-  await assert.rejects(transmit(issue, () => ({ ...target(), busy: true }), load, send), /busy/);
-  await assert.rejects(transmit(issue, () => ({ ...target(), session: undefined }), load, send), /Open a chat/);
-  await assert.rejects(transmit(issue, target, async () => ({ fresh: { ...issue, id: '8' }, prompt: '' }), send), /Nothing sent/);
-  assert.equal(submissions, 0);
-  for (const sent of ['failed', 'skipped', 'no-model', 'offline']) {
-    await assert.rejects(transmit(issue, target, load, async () => {
-      submissions++;
-      if (sent === 'offline') throw new Error();
-      return { sent };
-    }), sent === 'no-model' ? /model/ : /unconfirmed/);
+  await assert.rejects(draftIssue(issue, () => ({ ...destination(), session: undefined }), load, compose), /Open a chat/);
+  for (const change of [{ id: '8' }, { updated: 'later' }, { url: 'https://other.example.test/browse/DOM-17' }]) {
+    await assert.rejects(draftIssue(issue, destination, async () => ({ fresh: { ...issue, ...change }, prompt: '' }), compose),
+      /draft is unchanged/);
   }
-  assert.equal(submissions, 4);
-  for (const [code, reason] of [['NO_SESSION', /Open a chat/], ['SESSION_BUSY', /busy/], ['NOT_GRANTED', /Allow Prompt/]] as const) {
-    await assert.rejects(transmit(issue, target, load, async () => { throw { code }; }), reason);
-  }
+  assert.equal(additions, 0);
 });
 
 test('annotated passages separate user instructions, target, quoted text and direct edit safeguards', () => {
