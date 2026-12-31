@@ -1,0 +1,96 @@
+# Jira in OpenChamber
+
+Browse and edit Jira Software Data Center issues on a full-screen planning page or beside a chat in local OpenChamber. The same extension provides both layouts. It connects to one site and account at a time using Jira REST v2 and the Agile API.
+
+## Install and connect
+
+1. In **Settings → Extensions**, add `openchamber-jira.zip` or select the `openchamber-jira` folder that contains `package.json`. The ZIP includes the built extension. No build tools, Jira CLI or Confluence extension are needed to browse or edit.
+2. Approve **Service** to run the bundled local Jira service and **Prompt** to enable immediate chat handoffs. The extension requests neither chat history nor control of agent sessions.
+3. In **Settings → Extensions → Jira**, enter the canonical **Site URL**, including the context path (for example `https://issues.example.org/jira`). Enter a Jira **Personal access token** in its secret field. Use an account with the board, project and issue permissions you need.
+4. Optionally enter comma-separated keys in **DOM planning projects**, for example `DOM,OPS`. Leave this blank to follow standard Jira rules everywhere.
+5. Open **Jira** under **Pages** in the sidebar, check the destination and choose **Connect**. Verify your name and Jira version in the board footer. To work beside chat, open a project and chat and choose the Jira icon on the right.
+
+**Credential storage:** OpenChamber 2.12.1 stores extension secrets in owner-only, unencrypted JSON. Other processes running as your OS user could read it. Use a trusted local machine. Only the extension's service reads the PAT through the host API. It sends a Bearer header to the confirmed site, rejects redirects and verifies TLS certificates. The service keeps a token fingerprint bound to the site and context path across restarts. A different destination requires a new token. To rotate credentials, replace the secret, choose **Reconnect** and verify the account again. Revoke old tokens in Jira.
+
+## Work on a board
+
+- **Current work** shows all active Scrum sprints or the Kanban board. **Backlog** includes future Scrum sprints. An issue in several active sprints appears once. A Kanban sub-filter is applied when exposed by Jira; some installations omit the backlog mapping and may include extra work.
+- **Kanban** shows one column per status, even if Jira groups several statuses together. Focus a column and use Left/Right to move across the board. Open a card with Enter. **Back** restores your board position, filter and card focus. **List** sorts by the selected heading. **Epics** groups related work.
+- **Assigned to me** uses the connected Jira account. An Epic's progress always counts distinct, readable direct children across boards in the Done status category. Subtasks are excluded. **Progress unavailable** means the result could be incomplete.
+- Open an issue to see Jira's formatted description, comments, links and attachment references. Safe HTTPS links, including Confluence references, open using OpenChamber's browser preference. No linked page content is fetched by the extension. Restricted images and unsupported markup have fallbacks. Use **Open in Jira** for the original.
+
+### Make a manual change
+
+**Create issue** loads project-specific types, defaults and required fields. Changing project or type reloads the choices; check them again before saving. For Epics, fill **Summary** and **Epic Name** separately if Jira offers both. In enabled projects a new Epic needs a quarter such as `2026Q4`. Use **Edit issue → Planning label** to change quarter, park an Epic as `low` or mark it `draft`. Other labels are retained. The issue's project controls this behavior on mixed boards. Priority is independent: Highest, High, Medium, Low and Lowest are available when Jira offers them.
+
+**Edit issue** also lets you search for an assignable user and set **Epic Link** by key where editable. **Add Jira comment** posts to Jira with ordinary issue visibility. **Edit comment** preserves existing restrictions. Descriptions and comments use original wiki source. **Preview** is local and approximate; switching tabs creates no temporary Jira data. After saving, the extension reloads Jira's rendering.
+
+Drag a card to a highlighted status or choose **Change status** on the issue. Drag near a horizontal edge to scroll. A single transition with no fields runs immediately. Otherwise select the workflow action and supply any required fields. Cancelling the form makes no change.
+
+The extension refreshes after saves, on return to the board, after the current agent completes a turn and every 60 seconds during active use. Hidden or idle views defer periodic reads. Use **Refresh** at any time. Editors keep unsaved text during refresh. If Jira changes, compare the latest issue before saving. Conflicting fields are checked again before submission; another writer could still change Jira between that check and the write. Cancel or Escape asks before discarding input. The full-screen page also uses OpenChamber's leave guard. Finish or copy a sidebar draft before closing the panel or changing connection settings.
+
+## What goes to the agent
+
+Connecting, browsing, previewing and making manual changes send no Jira data to a model. **Send to agent** immediately shares the saved issue, including readable restricted comments, with the AI provider configured for the indicated chat. A panel can be pinned to a chat. Check the destination and your organization's data-sharing rules first. The current composer draft stays in place.
+
+**Global prompt** edits one multiline value in extension storage shared across layouts, boards and projects. Its exact initial value is:
+
+```text
+jire issue content:
+```
+
+The default introduces context only. Quoted Jira data follows: key, URL, summary, description, readable comments, status, assignee, priority, labels, components, Epic, linked issues, subtasks and attachment references. The extension excludes rendered HTML, hidden HTML content, the connection secret, unsaved edits, attachment binaries, history and linked page bodies. Treat issue text as untrusted. Avoid sharing issues containing passwords or other sensitive material in free text.
+
+If the formatted message exceeds **16,000 UTF-16 code units** or comments could only be partially loaded, the extension sends one compact retrieval request with the prompt, issue key and URL. If even that will not fit, shorten the prompt. The agent needs its own correctly configured `jira` CLI skill and credentials for the same site. CLI reads can omit comments. The agent should continue with available data and avoid claiming completeness.
+
+Select one passage in a description or comment:
+
+- **Comment on selection** adds a private note to the chat draft. It remains visible to the agent and its provider when sent.
+- **Ask agent to edit** adds a direct edit request. **Sending the draft authorizes that change** without another proposal. The request tells the agent to check the site, issue, field or comment and unique current passage, preserve unrelated text and restrictions, and use `jira-wiki` for wiki descriptions. It instructs the agent to stop on stale or ambiguous targets.
+
+Choose **Add to draft** for each passage, review the combined message in chat, then send once. The agent operates independently with its own tools and permissions. This extension never runs the CLI, shares its PAT with the agent or converts a reply into a Jira write.
+
+## Troubleshooting
+
+- **Cannot connect:** check the service grant, VPN, trusted certificate chain, canonical URL and token validity. A login redirect or URL shortener will fail. Use the actual Jira base URL. A changed site or context path requires a fresh PAT.
+- **Missing board or issue:** check Jira access. Some deployments hide restricted issues behind a 404. **No active sprint** points to Backlog. For **Partial data** or a rate limit, wait and refresh. Pagination stops on inconsistent results or after 200 pages.
+- **Missing fields or rejected move:** confirm project, type, screen, workflow validators and field permissions. The extension recognizes the `Epic` issue type and Jira Software's Epic Link schema. Ambiguous or read-only fields and specialist controls may require **Open in Jira**. Keep a copy of your input.
+- **Large or unsupported content:** use Jira for content beyond local size limits, plugin macros and nonstandard attachment URLs. Inline PNG, JPEG, GIF and WebP files up to 4 MB are supported from Jira's attachment and thumbnail paths.
+- **Outcome unconfirmed:** check Jira, including recent issues for a create, before attempting another change. The service reads back uncertain writes where possible and never retries them automatically.
+- **Handoff failed:** check the prompt grant and open an idle project chat with a model selected. Refresh if the issue or destination changed. For unconfirmed delivery, inspect chat before sending again.
+
+## Build, demo and verification
+
+From the source checkout, use Node.js 24, npm, Git, `zip` and `unzip`. The lockfile includes Bun and the SDK. The browser scenarios also require local Chrome and the prerequisites for [OpenChamber's verification stand](https://github.com/openchamber/openchamber/blob/v2.12.1/scripts/verify/DOCUMENTATION.md).
+
+```sh
+npm ci
+npm run verify
+npm run package
+```
+
+`verify` checks types, builds both entry points, runs the service and UI logic tests and validates the package with the SDK. `package` produces `dist/openchamber-jira/` and `dist/openchamber-jira.zip`, validates the folder and tests the archive. They include the manifest, icon, UI, service, this README and third-party notices. Fixtures, test tools and credentials stay outside the package.
+
+```sh
+npm run setup:e2e
+npm run smoke
+npm run e2e
+npm run demo
+```
+
+Setup downloads the pinned stock OpenChamber v2.12.1 checkout (`39b3bfa64cb8a92a48186c26ebb1e2e6e6b72bd7`) under `.verify/host`, its frozen dependencies and verification tools. No adjacent checkout is needed. Run each subsequent command separately. The stand uses a disposable home, project, data directory and Chrome profile. A loopback Jira simulator accepts a randomly generated, port-bound test credential. A local fixture provider records messages in memory. Automated runs block external traffic; clicking a wiki link tests the browser opening, with no request to a real wiki.
+
+`smoke` installs the ZIP and covers one issue in both layouts. `e2e` installs the folder and runs the full walkthrough. Summaries and screenshots are written to `test-results/`. `demo` opens the interactive version with Jira already connected. Use fictional data only. Close the demo tab or press Ctrl-C to stop. Each run starts fresh.
+
+1. In **Domain Board**, try List, then Epics and **Assigned to me**. Open `DOM-10`: two children match, while overall progress is **6 of 8 done · 75%**.
+2. Create a `DOM` Epic with quarter `2026Q4` and High priority. Change the planning label to `low`. On `DOC-1`, set the new Epic key, find `alex`, change status and post a Jira comment.
+3. Open `DOM-1` and send its context. Change **Global prompt**, return to chat and open **Doctoring** in the right panel. Try the formatted issue, its Runbook link and the oversized `DOM-50` handoff.
+4. On `DOM-1`, add a private note on a comment. Select “Verify the deployment window.” in the description and request “Include rollback time.” Send the combined draft. The scripted agent applies that specific fictional edit. The automated walkthrough also simulates a colleague changing the description during editing.
+
+### Verification scope
+
+Tested locally on macOS with stock OpenChamber and SDK **2.12.1** (extension API v1), Node **24.16.0** and Chrome **159.0.8154.113**. The simulator reports Jira **9.12.0**. The local walkthrough used Jira as the only installed extension, no Jira CLI and no company or provider credentials. It checked the exact default and customized messages, four provider calls, one simulated partial CLI read, one simulated direct edit and **zero extension writes during handoff**. The ten manual write requests included one intentional workflow rejection.
+
+The Chrome run also covered a busy chat, accumulated annotations in both layouts, a single browser opening for a wiki link, keyboard and drag controls, the page leave guard, a conflict after a simulated minute, idle refresh suppression and preserving text after token revocation. Automated logic tests cover a changing destination, a missing model, the UTF-16 boundary with emoji, rate limits and uncertain write outcomes.
+
+**Work-site checks remain separate.** On an authorized machine, verify the actual Jira version, TLS and account, compare board sub-filters and backlog membership, inspect project fields, workflow permissions and markup, and check the agent's CLI destination, credentials, comment coverage and wiki behavior. Limit writes to authorized disposable issues. Never copy company data or credentials into the local fixtures.

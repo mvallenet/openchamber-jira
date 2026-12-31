@@ -1,0 +1,14 @@
+{
+  "host": "2.12.1",
+  "chrome": "159.0.8154.113",
+  "node": "v24.16.0",
+  "install": "folder",
+  "jiraRequests": 620,
+  "providerRequests": 4,
+  "exactHandoff": true,
+  "manualWriteRequests": 10,
+  "handoffWrites": 0,
+  "simulatedCliReads": 1,
+  "simulatedCliEdits": 1,
+  "wikiOpens": 1
+}

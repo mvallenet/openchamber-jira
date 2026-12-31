@@ -1,0 +1,215 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { operations } from '../service/operations.ts';
+import { destination } from '../service/http.ts';
+import { planLabels, type Board, type Connection, type Form, type Issue, type Page, type Saved, type Work } from '../shared.ts';
+import { simulator, statuses } from './simulator.ts';
+
+async function setup(t: TestContext) {
+  const sim = await simulator();
+  const dir = mkdtempSync(join(tmpdir(), 'jira-service-'));
+  t.after(async () => { await sim.close(); rmSync(dir, { recursive: true, force: true }); });
+  const settings = { site: sim.site, pat: sim.token, planning: 'DOM' };
+  const restart = () => operations(dir, async () => ({ ...settings }));
+  const execute = restart();
+  const connection = await execute('/connect', { site: sim.site }) as Connection;
+  const call = <T>(path: string, input: object = {}) => execute(path, { ...input, connection: connection.id }) as Promise<T>;
+  const issue = (key = 'DOM-1') => call<Issue>('/issue', { key });
+  const save = (input: object) => call<Saved>('/save', input);
+  return { sim, dir, settings, restart, connection, call, save, issue };
+}
+
+test('only canonical HTTPS destinations and port-bound test credentials are accepted', () => {
+  assert.equal(destination('https://JIRA.EXAMPLE.test:443/tools/jira/', 'opaque'), 'https://jira.example.test/tools/jira');
+  for (const invalid of ['https://u:p@jira.test', 'https://jira.test/../a', 'https://jira.test/%2e', 'https://jira.test?url=1',
+    'https://jira.test/#fragment', 'http://jira.test/', 'http://127.0.0.1:99/jira', 'https://jira.test/a\\b']) {
+    assert.throws(() => destination(invalid, 'opaque'));
+  }
+  assert.throws(() => destination('http://127.0.0.1:99/jira', `loopback:100:${randomUUID()}`));
+});
+
+test('connection survives restart, rejects a changed context, does not persist or expose the token', async t => {
+  const { sim, settings, dir, restart, connection } = await setup(t);
+  assert.equal(connection.user.name, 'alex');
+  assert.equal(connection.version, '9.12.0');
+  const path = join(dir, 'connection.json');
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert(!readFileSync(path, 'utf8').includes(sim.token));
+  assert(!JSON.stringify(connection).includes(sim.token));
+  assert.deepEqual(await restart()('/status', { site: sim.site }), connection);
+  const reads = sim.requests.length;
+  settings.site += '/elsewhere';
+  await assert.rejects(restart()('/connect', { site: settings.site }), /pinned/);
+  assert.equal(sim.requests.length, reads);
+  settings.site = sim.site;
+  settings.pat = sim.token.slice(0, -36) + randomUUID();
+  await assert.rejects(restart()('/connect', { site: sim.site }), /Invalid or revoked/);
+});
+
+test('the first connection uses the site actually confirmed after a settings change', async t => {
+  const sim = await simulator();
+  const dir = mkdtempSync(join(tmpdir(), 'jira-confirm-'));
+  t.after(async () => { await sim.close(); rmSync(dir, { recursive: true, force: true }); });
+  let site = sim.site + '/previous';
+  const run = operations(dir, async () => ({ site, pat: sim.token }));
+  await assert.rejects(run('/status', { site }), /connect/);
+  assert.equal(sim.requests.length, 0);
+  site = sim.site;
+  assert.equal((await run('/connect', { site }) as Connection).site, site);
+  assert(sim.requests.every(r => ['/myself', '/serverInfo'].includes(r.path)));
+});
+
+test('settings changes invalidate in-flight reads and the token cannot be echoed back', async t => {
+  const { sim, settings, call, issue } = await setup(t);
+  sim.issue.fields.description = sim.token;
+  await assert.rejects(issue(), /Unexpected Jira response/);
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  sim.config.pause = async path => {
+    if (path === '/board') { started.resolve(); await finish.promise; }
+  };
+  const pending = call('/boards');
+  await started.promise;
+  settings.site += '/other';
+  finish.resolve();
+  await assert.rejects(pending, /pinned/);
+});
+
+test('unauthorized paths, attachment escapes, redirects, access failures, loss and revocation', async t => {
+  const { sim, call, issue } = await setup(t);
+  const count = sim.requests.length;
+  await assert.rejects(call('/request', { url: 'https://other.example.test', method: 'PUT' }), /Unknown/);
+  await assert.rejects(issue('DOM-1/../secret'));
+  await assert.rejects(call('/image', { attachment: '/secure/attachment/88/%2e%2e' }));
+  await assert.rejects(call('/image', { attachment: 'https://outside.test/secure/attachment/88/a' }));
+  assert.equal(sim.requests.length, count);
+  await assert.rejects(call('/image', { attachment: '/secure/attachment/89/private.png' }), /Access denied/);
+  sim.config.redirect = true;
+  await assert.rejects(call('/boards'), /redirected/);
+  sim.config.redirect = false;
+  sim.config.offline = true;
+  await assert.rejects(call('/boards'), /Cannot reach/);
+  sim.config.offline = false;
+  sim.config.revoked = true;
+  await assert.rejects(call('/boards'), /revoked/);
+  sim.config.revoked = false;
+  await assert.rejects(call('/boards'), /Connection changed/);
+});
+
+test('board and Epic reads paginate, deduplicate, handle parallel sprints and expose partial coverage', async t => {
+  const { sim, call, issue } = await setup(t);
+  assert.equal((await call<Page<Board>>('/boards')).items.length, 6);
+  const current = await call<Work>('/work', { board: 1 });
+  assert.equal(current.items.length, 10);
+  assert.deepEqual(current.statuses.map(s => s.id), ['10', '11', '12', '13']);
+  assert.equal(current.scope, 'Sprint 42 · Operations · Docs');
+  const backlog = await call<Work>('/work', { board: 1, backlog: true });
+  assert.deepEqual(backlog.items.map(i => i.key), ['DOM-51', 'DOM-11', 'DOM-52']);
+  assert((await call<Work>('/work', { board: 2 })).items.some(i => i.key === 'DOM-1'));
+  const children = (await issue('DOM-10')).children!;
+  assert.equal(children.partial, false);
+  assert.equal(children.items.length, 8);
+  const done = () => issue('DOM-10').then(i => i.children!.items.filter(c => c.status.statusCategory.key === 'done').length);
+  assert.equal(await done(), 6);
+  sim.issue.fields.status = statuses[3];
+  assert.equal(await done(), 7);
+  sim.config.incomplete = '/epic/DOM-10/issue';
+  assert.equal((await issue('DOM-10')).children!.partial, true);
+  sim.config.incomplete = '/issue/DOM-1/comment';
+  assert.equal((await issue()).comments.partial, true);
+  sim.config.incomplete = '/board';
+  assert.equal((await call<Page<Board>>('/boards')).partial, true);
+  assert.equal(sim.writes().length, 0);
+});
+
+test('concurrent reads share the same requests, then back off on 429', async t => {
+  const { sim, call } = await setup(t);
+  await Promise.all([call('/boards'), call('/boards')]);
+  assert.equal(sim.requests.filter(r => r.path === '/board').length, 3);
+  sim.config.rateLimit = true;
+  await assert.rejects(call('/boards'), /rate limit/);
+  const before = sim.requests.length;
+  await assert.rejects(call('/boards'), /rate limit/);
+  assert.equal(sim.requests.length, before);
+});
+
+test('create metadata follows start/last pages without totals and fails closed on incomplete fields', async t => {
+  const { sim, call, save } = await setup(t);
+  const target = { type: '2', project: 'DOC' };
+  const form = await call<Form>('/form', target);
+  assert.equal(form.fields.at(-1)?.name, 'Audience');
+  sim.config.incomplete = '/issue/createmeta/DOC/issuetypes/2';
+  await assert.rejects(save({ ...target, action: 'create', values: { summary: 'Test' } }), /Incomplete create fields/);
+  assert.equal(sim.writes().length, 0);
+});
+
+test('project-specific creation rules, independent priority, custom fields and preserved labels', async t => {
+  const { sim, call, save } = await setup(t);
+  const create = { action: 'create', type: '2', project: 'DOM' };
+  const values = { summary: 'Plan', customfield_17892: 'Epic Name', priority: '2' };
+  await assert.rejects(save({ ...create, values }), /quarter/);
+  await assert.rejects(save({ ...create, values: { ...values, labels: ['low'] } }), /quarter/);
+  await assert.rejects(save({ ...create, type: '3', values }), /Incident location/);
+  assert.equal(sim.writes().length, 0);
+  const doc = await save({ ...create, project: 'DOC', values: { ...values, customfield_17654: '5' } });
+  assert.deepEqual(sim.rows.get(doc.key)?.fields.labels, []);
+  const { key } = await save({ ...create, values: { ...values, labels: ['release', '2026Q4'] } });
+  const row = sim.rows.get(key)!;
+  for (const next of ['2027Q1', 'draft', 'low']) {
+    const labels = row.fields.labels;
+    await save({ action: 'edit', key, issueId: row.id, base: { labels }, values: { labels: planLabels(labels, next) } });
+    assert.deepEqual(row.fields.labels, ['release', next]);
+    assert.equal(row.fields.priority.name, 'High');
+  }
+  const fields = (await call<Form>('/form', { key: 'DOM-1' })).fields;
+  assert.equal(fields.find(f => f.kind === 'epic')?.id, 'customfield_17891');
+  sim.config.omitLink = true;
+  await assert.rejects(save({ action: 'edit', key: 'DOM-1', issueId: '101', base: { customfield_17891: 'DOM-10' },
+    values: { customfield_17891: key } }), /unavailable/);
+});
+
+test('field preflight blocks competing writes, preserves unrelated changes and reconciles lost responses', async t => {
+  const { sim, save } = await setup(t);
+  const edit = { action: 'edit', key: 'DOM-1', issueId: '101', values: { summary: 'New title' } };
+  const base = { summary: sim.issue.fields.summary };
+  sim.issue.fields.summary = 'Changed from CLI';
+  await assert.rejects(save({ ...edit, base }), /Conflict/);
+  assert.equal(sim.writes().length, 0);
+  sim.config.dropResponse = true;
+  const result = await save({ ...edit, base: { summary: 'Changed from CLI' } });
+  assert.equal(result.reconciled, true);
+  assert.equal(sim.issue.fields.summary, 'New title');
+  assert.equal(sim.writes().length, 1);
+  await assert.rejects(save({ action: 'create', project: 'DOM', type: '1', values: { summary: 'Ambiguous', priority: '1' } }),
+    /unconfirmed.*Possible matches/);
+  assert.equal(sim.writes().length, 2);
+});
+
+test('comment edits retain restrictions and recheck ownership, original text and visibility', async t => {
+  const { sim, issue, save } = await setup(t);
+  const [first, second] = (await issue()).comments.items;
+  const edit = { action: 'comment', key: 'DOM-1', issueId: '101', comment: first.id, updated: first.updated,
+    original: first.source, visibility: first.visibility, body: 'Adjusted.' };
+  await assert.rejects(save({ ...edit, visibility: undefined }), /Conflict/);
+  await assert.rejects(save({ ...edit, comment: second.id, original: second.source, visibility: undefined }), /permission/);
+  await save(edit);
+  assert.deepEqual(sim.writes()[0].body.visibility, { type: 'role', value: 'Developers' });
+  await assert.rejects(save(edit), /Conflict/);
+  assert.equal(sim.writes().length, 1);
+});
+
+test('workflow actions, stale status and required fields are verified before submitting', async t => {
+  const { sim, save } = await setup(t);
+  const move = { action: 'transition', key: 'DOM-1', issueId: '101', status: '11', to: '13', transition: '56',
+    updated: sim.issue.fields.updated, values: {} };
+  await assert.rejects(save(move), /Resolution/);
+  await assert.rejects(save({ ...move, transition: '100' }), /no longer available/);
+  await assert.rejects(save({ ...move, values: { resolution: '100' } }), /permitted value/);
+  await assert.rejects(save({ ...move, status: '99', values: { resolution: '7' } }), /Conflict/);
+  assert.equal(sim.writes().length, 0);
+  await save({ ...move, values: { resolution: '7' } });
+  assert.deepEqual(sim.writes()[0].body, { transition: { id: '56' }, fields: { resolution: { id: '7' } } });
+});
