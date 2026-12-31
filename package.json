@@ -27,7 +27,7 @@
     "check": "bun node_modules/@openchamber/sdk/scripts/check-guest.ts .",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.ts",
-    "verify": "npm run typecheck && npm test && npm run check",
+    "verify": "npm run check && npm run typecheck && npm test",
     "package": "npm run build && node scripts/package.mjs",
     "setup:e2e": "node scripts/setup.mjs",
     "smoke": "npm run package && node scripts/scenario.ts --smoke",

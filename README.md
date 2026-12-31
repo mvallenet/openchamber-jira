@@ -4,7 +4,7 @@ Browse and edit Jira Software Data Center issues on a full-screen planning page 
 
 ## Install and connect
 
-1. In **Settings → Extensions**, add `openchamber-jira.zip` or select the `openchamber-jira` folder that contains `package.json`. The ZIP includes the built extension. No build tools, Jira CLI or Confluence extension are needed to browse or edit.
+1. In **Settings → Extensions**, add `openchamber-jira.zip`, select the folder containing `package.json`, or enter the repository URL with `#branch` for a specific Git branch. The panel and service ship prebuilt. No build tools, Jira CLI or Confluence extension are needed to browse or edit.
 2. Approve **Service** to run the bundled local Jira service and **Prompt** to enable immediate chat handoffs. The extension requests neither chat history nor control of agent sessions.
 3. In **Settings → Extensions → Jira**, enter the canonical **Site URL**, including the context path (for example `https://issues.example.org/jira`). Enter a Jira **Personal access token** in its secret field. Use an account with the board, project and issue permissions you need.
 4. Optionally enter comma-separated keys in **DOM planning projects**, for example `DOM,OPS`. Leave this blank to follow standard Jira rules everywhere.
@@ -52,6 +52,7 @@ Choose **Add to draft** for each passage, review the combined message in chat, t
 
 ## Troubleshooting
 
+- **This panel has no built script:** OpenChamber loads `panel/main.js` and `service/main.js` directly. Update to a revision containing both files or install the built `dist/openchamber-jira.zip`. For a source checkout missing either file, run `npm ci` and `npm run package` first.
 - **Cannot connect:** check the service grant, VPN, trusted certificate chain, canonical URL and token validity. A login redirect or URL shortener will fail. Use the actual Jira base URL. A changed site or context path requires a fresh PAT.
 - **Missing board or issue:** check Jira access. Some deployments hide restricted issues behind a 404. **No active sprint** points to Backlog. For **Partial data** or a rate limit, wait and refresh. Pagination stops on inconsistent results or after 200 pages.
 - **Missing fields or rejected move:** confirm project, type, screen, workflow validators and field permissions. The extension recognizes the `Epic` issue type and Jira Software's Epic Link schema. Ambiguous or read-only fields and specialist controls may require **Open in Jira**. Keep a copy of your input.
@@ -69,7 +70,9 @@ npm run verify
 npm run package
 ```
 
-`verify` checks types, builds both entry points, runs the service and UI logic tests and validates the package with the SDK. `package` produces `dist/openchamber-jira/` and `dist/openchamber-jira.zip`, validates the folder and tests the archive. They include the manifest, icon, UI, service, this README and third-party notices. Fixtures, test tools and credentials stay outside the package.
+`verify` checks the existing installation files with the SDK before rebuilding, then checks types and runs the service and UI logic tests. `package` produces `dist/openchamber-jira/` and `dist/openchamber-jira.zip`, validates the folder and tests the archive. They include the manifest, icon, UI, service, this README and third-party notices. Fixtures, test tools and credentials stay outside these two distributions.
+
+Git installs use the repository as checked out. After changing runtime code or dependencies, run `npm run package` and commit the updated `panel/main.js` (classic IIFE), `service/main.js` (Node) and `THIRD-PARTY-NOTICES.txt` alongside the source.
 
 ```sh
 npm run setup:e2e
