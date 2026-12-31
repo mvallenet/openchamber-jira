@@ -8896,10 +8896,13 @@ function content(source, rendered, site) {
 
 // service/read.ts
 var epicLinkType = "com.pyxis.greenhopper.jira:gh-epic-link";
-async function epicField(jira) {
+async function epicFields(jira) {
   const list = await jira.get(`${api}/field`);
-  const matches = list.filter((f) => f.schema?.custom === epicLinkType && /^customfield_\d+$/.test(f.id));
-  return matches.length === 1 ? matches[0].id : undefined;
+  const find = (type) => {
+    const matches = list.filter((f) => f.schema?.custom === type && /^customfield_\d+$/.test(f.id));
+    return matches.length === 1 ? matches[0].id : undefined;
+  };
+  return { link: find(epicLinkType), status: find("com.pyxis.greenhopper.jira:gh-epic-status") };
 }
 function user(u) {
   check(u && typeof u.name === "string" && u.name, invalid, 502);
@@ -8962,8 +8965,8 @@ async function comments(jira, issue) {
   return { items, partial: page.partial || new Set(items.map((c) => c.id)).size !== items.length };
 }
 async function readIssue(jira, issue, sharing = false) {
-  const [field, row, messages] = await Promise.all([
-    epicField(jira),
+  const [{ link: field }, row, messages] = await Promise.all([
+    epicFields(jira),
     jira.get(`${api}/issue/${key(issue)}`, { expand: "renderedFields", fields: "*all,-comment,-worklog" }),
     comments(jira, issue)
   ]);
@@ -9022,38 +9025,51 @@ async function boards(jira, name = "", startAt) {
 async function epics(jira, path, mine, startAt, cursor) {
   const source = `${path}/${mine ? "issue" : "epic"}`;
   check(cursor === undefined || cursor === source, "Board changed. Refresh to reload the first page.", 409);
+  const { link, status: epicStatus } = mine ? await epicFields(jira) : {};
+  const candidates = new Map;
+  let page;
   if (mine) {
-    const field = await epicField(jira);
     let jql = "assignee = currentUser()";
-    if (field)
-      jql += ` AND (issuetype = Epic OR cf[${field.slice("customfield_".length)}] is not EMPTY)`;
-    const page = await cards(jira, source, field, jql, startAt, 100);
-    const matches = new Map;
-    for (const issue of page.items) {
-      if (issue.type === "Epic")
-        matches.set(issue.key, { key: issue.key, summary: issue.summary });
-      else if (issue.epic && !matches.has(issue.epic.key))
-        matches.set(issue.epic.key, issue.epic);
+    if (link)
+      jql += ` AND ((issuetype = Epic AND statusCategory != Done) OR cf[${link.slice("customfield_".length)}] is not EMPTY)`;
+    const fields = ["issuetype", "epic", link].filter(Boolean).join(",");
+    page = await jira.pages(source, "issues", { jql, fields }, startAt, 100);
+    for (const { key: issue, fields: f } of page.items) {
+      check(f?.issuetype?.name, invalid, 502);
+      if (f.issuetype.name === "Epic")
+        candidates.set(key(issue), undefined);
+      else if (!f.epic?.done) {
+        const parent = f.epic?.key || link && f[link];
+        if (parent)
+          candidates.set(key(parent), undefined);
+      }
     }
-    return { items: [...matches.values()], partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
-  }
-  const page = await jira.pages(source, "values", {}, startAt, 100);
-  const missing = page.items.filter((e) => !e.key).map((e) => id(e.id));
-  const keys = new Map;
-  if (missing.length) {
-    const refs = await jira.pages(`${api}/search`, "issues", { jql: `id in (${missing})`, fields: "key" }, 0, missing.length);
-    for (const ref of refs.items)
-      keys.set(id(ref.id), key(ref.key));
-    page.partial ||= refs.partial;
+  } else {
+    page = await jira.pages(source, "values", { done: "false" }, startAt, 100);
+    for (const epic of page.items)
+      if (!epic.done)
+        candidates.set(id(epic.id), epic.name);
   }
   const items = [];
-  for (const epic of page.items) {
-    const ref = epic.key || keys.get(String(epic.id));
-    if (!ref) {
-      page.partial = true;
-      continue;
+  if (candidates.size) {
+    const jql = `${mine ? "key" : "id"} in (${[...candidates.keys()]})`;
+    const fields = ["summary", "status", epicStatus].filter(Boolean).join(",");
+    const refs = await jira.pages(`${api}/search`, "issues", { jql, fields }, 0, candidates.size);
+    page.partial ||= refs.partial;
+    const byRef = new Map(refs.items.map((row) => [mine ? key(row.key) : id(row.id), row]));
+    for (const [ref, name] of candidates) {
+      const row = byRef.get(ref);
+      if (!row) {
+        page.partial = true;
+        continue;
+      }
+      check(row.fields?.status && typeof row.fields.summary === "string", invalid, 502);
+      const flag = epicStatus && row.fields[epicStatus];
+      const value = flag && typeof flag === "object" && "value" in flag ? flag.value : flag;
+      if (row.fields.status.statusCategory?.key === "done" || typeof value === "string" && value.toLowerCase() === "done")
+        continue;
+      items.push({ key: key(row.key), summary: row.fields.summary || name || "", ...name && { name } });
     }
-    items.push({ key: key(ref), summary: epic.summary || epic.name || "", name: epic.name, done: epic.done });
   }
   return { items, partial: page.partial, next: page.next ? { source, startAt: page.next } : undefined };
 }
@@ -9066,10 +9082,10 @@ async function work(jira, input) {
   if (view === "Epics")
     return epics(jira, path, input.mine === true, startAt, cursor?.source);
   check(view === "Kanban" || view === "List");
-  const [config, all, field] = await Promise.all([
+  const [config, all, { link: field }] = await Promise.all([
     jira.get(`${path}/configuration`),
     jira.get(`${api}/status`),
-    epicField(jira)
+    epicFields(jira)
   ]);
   check(Array.isArray(config.columnConfig?.columns) && Array.isArray(all), invalid, 502);
   const statuses = new Map;
@@ -9247,7 +9263,7 @@ var skip = new Set(["project", "issuetype"]);
 async function model(jira, input, planning) {
   let meta, project, type, issueId;
   let values;
-  const link = await epicField(jira);
+  const { link } = await epicFields(jira);
   if (input.key !== undefined) {
     const path = `${api}/issue/${key(input.key)}`;
     const [row, edit] = await Promise.all([jira.get(path), jira.get(`${path}/editmeta`)]);

@@ -36,7 +36,7 @@ const boards = [
 const priorities = ['Highest', 'High', 'Medium', 'Low', 'Lowest'].map((name, i) => ({ id: String(i + 1), name }));
 const components = [{ id: '60', name: 'Platform' }, { id: '61', name: 'Design' }];
 const types = [{ id: '1', name: 'Story' }, { id: '2', name: 'Epic' }, { id: '3', name: 'Incident' }];
-const link = 'customfield_17891', epicName = 'customfield_17892';
+const link = 'customfield_17891', epicName = 'customfield_17892', epicStatus = 'customfield_17893';
 const meta = (fieldId: string, name: string, type = 'string', required = false, extra: object = {}) =>
   ({ name, fieldId, schema: { type }, required, operations: ['set'], ...extra });
 const epicLink = meta(link, 'Epic Link', 'any', false, { schema: { type: 'any', custom: 'com.pyxis.greenhopper.jira:gh-epic-link' } });
@@ -73,6 +73,7 @@ function sample(key: string, title: string, status = 0, owner: User | null = sam
       summary: title, description: source, priority: priorities[1], assignee: owner,
       project: { key: key.split('-')[0] }, status: statuses[status], issuetype: { ...types.find(t => t.id === type)!, subtask: false },
       labels: ['release'], components: [components[0]], updated: '2026-10-12', [link]: parent || null, [epicName]: type === '2' ? title : '',
+      [epicStatus]: type === '2' ? { value: status === 3 ? 'Done' : 'To Do' } : null,
       attachment: [] as { id: string; filename: string }[], issuelinks: [] as object[], subtasks: [] as object[],
     },
   };
@@ -97,12 +98,12 @@ export async function simulator(single = false) {
     issue.fields.subtasks = [{ key: 'DOM-9', fields: { summary: 'Check the footer' } }];
     for (const row of [
       sample('DOM-10', 'Release readiness', 1, sam, '2'), sample('DOM-11', 'Empty Epic', 0, sam, '2'),
-      sample('DOM-12', 'Migrate the customer portal', 3, sam, '2'),
+      sample('DOM-12', 'Migrate the customer portal', 3, me, '2'),
       sample('DOM-2', 'Update the service map', 3, me, '1', 'DOM-10'), sample('DOM-3', 'Verify rollback', 3, sam, '1', 'DOM-10'),
       sample('DOM-4', 'Publish metrics', 3, sam, '1', 'DOM-10'), sample('DOM-5', 'Audit the test plan', 3, sam, '1', 'DOM-10'),
       sample('DOM-6', 'Archive the previous release', 3, sam, '1', 'DOM-10'), sample('DOM-7', 'Sign off builds', 3, sam, '1', 'DOM-10'),
       sample('DOM-8', 'Test failover', 0, sam, '1', 'DOM-10'), sample('DOM-9', 'Check the footer', 0, sam, '1', 'DOM-10'),
-      sample('DOM-50', 'Long migration notes', 2), sample('DOM-51', 'Backlog item'), sample('DOM-52', 'Future sprint item'),
+      sample('DOM-50', 'Long migration notes', 2), sample('DOM-51', 'Backlog item', 0, me, '1', 'DOM-12'), sample('DOM-52', 'Future sprint item'),
       sample('DOC-1', 'Publish the runbook'), sample('DOC-2', 'Review incident taxonomy', 2), sample('DOC-3', 'Write style guide', 3),
     ]) rows.set(row.key, row);
     rows.get('DOM-9')!.fields.issuetype.subtask = true;
@@ -122,7 +123,8 @@ export async function simulator(single = false) {
   const select = (...keys: string[]) => keys.map(k => rows.get(k)!).filter(Boolean);
   const cards = (items: Row[]) => items.map(({ id, key, fields: f }) => {
     const parent = f[link] && rows.get(f[link]);
-    return { id, key, fields: { ...f, description: undefined, epic: parent ? { key: parent.key, summary: parent.fields.summary } : null } };
+    const epic = parent ? { key: parent.key, summary: parent.fields.summary, done: parent.fields[epicStatus]?.value === 'Done' } : null;
+    return { id, key, fields: { ...f, description: undefined, epic } };
   });
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://127.0.0.1');
@@ -149,10 +151,10 @@ export async function simulator(single = false) {
       return json({ startAt, total: items.length, maxResults, [field]: values });
     };
     const issues = (items: Row[], cap = 100) => {
-      if (jql.includes('statusCategory != Done')) items = items.filter(i => i.fields.status.statusCategory.key !== 'done');
+      if (jql.includes('cf[17891] is not EMPTY'))
+        items = items.filter(i => (i.fields.issuetype.name === 'Epic' && i.fields.status.statusCategory.key !== 'done') || i.fields[link]);
+      else if (jql.includes('statusCategory != Done')) items = items.filter(i => i.fields.status.statusCategory.key !== 'done');
       if (jql.includes('issuetype != Epic')) items = items.filter(i => i.fields.issuetype.name !== 'Epic');
-      if (jql.includes('(issuetype = Epic OR cf[17891] is not EMPTY)'))
-        items = items.filter(i => i.fields.issuetype.name === 'Epic' || i.fields[link]);
       if (jql.includes('assignee = currentUser()')) items = items.filter(i => i.fields.assignee?.key === me.key);
       const ids = /status in \(([\d,]+)\)/.exec(jql)?.[1].split(',');
       if (ids) items = items.filter(i => ids.includes(i.fields.status.id));
@@ -160,7 +162,8 @@ export async function simulator(single = false) {
     };
     const epics = (items: Row[], omitKey = false) => page(items.filter(i => i.fields.issuetype.name === 'Epic')
       .map(({ id, key, fields: f }) => ({ id: Number(id), key: omitKey ? undefined : key,
-        summary: f.summary, name: f[epicName], done: f.status.statusCategory.key === 'done' })), 'values', 100);
+        summary: f.summary, name: f[epicName], done: f[epicStatus]?.value === 'Done' }))
+      .filter(e => !url.searchParams.has('done') || String(e.done) === url.searchParams.get('done')), 'values', 100);
     const success = (data?: unknown) => {
       if (config.dropResponse) return res.destroy();
       if (!data) return res.writeHead(204).end();
@@ -171,7 +174,7 @@ export async function simulator(single = false) {
       case '/myself': return json(me);
       case '/serverInfo': return json({ version: '9.12.0' });
       case '/status': return json(statuses);
-      case '/field': return json([ { ...epicLink, id: link } ]);
+      case '/field': return json([{ ...epicLink, id: link }, { id: epicStatus, schema: { custom: 'com.pyxis.greenhopper.jira:gh-epic-status' } }]);
       case '/project': return json([{ key: 'DOM', name: 'Domain' }, { key: 'DOC', name: 'Documentation' }]);
       case '/user/assignable/search': return json([me, sam].filter(u => u.name.includes(url.searchParams.get('username') || '')));
       case '/mypermissions': return json({ permissions: { ADD_COMMENTS: { havePermission: true }, EDIT_OWN_COMMENTS: { havePermission: true } } });
@@ -203,8 +206,8 @@ export async function simulator(single = false) {
       case '/board/7/issue':
       case '/board/7/backlog':
         if (!large.size) for (let i = 1; i <= 5000; i++) {
-          const item = sample(`BIG-${i}`, `Large board issue ${i}`, i <= 4755 ? 3 : i <= 4875 ? 4 : 5 + i % 3,
-            sam, i <= 4755 && i % 47 === 0 ? '2' : '1');
+          const item = sample(`BIG-${i}`, `Large board issue ${i}`, i <= 4654 ? 3 : i <= 4875 ? 4 : 5 + i % 3,
+            sam, i >= 4654 && i <= 4755 ? '2' : '1');
           large.set(item.key, item);
         }
         if (path.endsWith('/epic')) return epics([...large.values()]);
@@ -213,8 +216,14 @@ export async function simulator(single = false) {
         return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
       case '/jira/secure/attachment/89/private.png': return json({}, 403);
       case '/search': {
-        const ids = /^id in \(([\d,]+)\)$/.exec(jql)?.[1].split(',');
-        if (ids) return page([...rows.values()].filter(r => ids.includes(r.id)).map(({ id, key }) => ({ id, key })), 'issues');
+        const refs = /^(id|key) in \(([\w,-]+)\)$/.exec(jql);
+        if (refs) {
+          const values = new Set(refs[2].split(','));
+          const matches = [...rows.values(), ...large.values()].filter(r => values.has(refs[1] === 'id' ? r.id : r.key));
+          const fields = url.searchParams.get('fields')!.split(',');
+          return page(matches.map(({ id, key, fields: f }) => ({ id, key,
+            fields: Object.fromEntries(Object.entries(f).filter(([field]) => fields.includes(field))) })), 'issues', 100);
+        }
         if (url.searchParams.get('maxResults') !== '0') return json({ issues: [...rows.values()] });
         const parent = /^cf\[17891\] = (\w+-\d+) AND issuetype in standardIssueTypes\(\)/.exec(jql)?.[1];
         if (!parent) return json({}, 400);

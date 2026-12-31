@@ -119,7 +119,7 @@ function renderBoard(pos?: typeof back) {
   if (!pages.length || reading) return;
   const first = pages[0], next = pages.at(-1)?.next;
   const { node, count } = boardView(pages, view, mine, open, key => refresh(undefined, pageFor(key)));
-  const noun = view === 'Epics' ? 'Epic' : 'issue';
+  const noun = view === 'Epics' ? 'open Epic' : 'issue';
   more.hidden = !next;
   scope.textContent = ['scope' in first ? first.scope : 'Whole board',
     `${count} ${noun}${count === 1 ? '' : 's'}${next ? ' loaded' : ''}`,

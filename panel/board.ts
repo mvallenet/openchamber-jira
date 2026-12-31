@@ -147,7 +147,6 @@ function epics(items: Iterable<Epic>, open: Open) {
     title.append(el('strong', epic.summary));
     if (epic.name && epic.name !== epic.summary) title.append(el('small', epic.name));
     b.replaceChildren(el('span', epic.key, 'key'), title);
-    if (epic.done) b.append(el('small', 'Done', 'pill'));
     wrapper.append(b);
   }
   return wrapper;
@@ -164,9 +163,9 @@ export function boardView(pages: BoardPage[], view: View, mine: boolean, open: O
   }
   const count = view === 'Epics' ? directory.size : cards.size;
   if (!count) {
-    const noun = view === 'Epics' ? 'Epics' : 'issues';
+    const noun = view === 'Epics' ? 'open Epics' : 'issues';
     const text = pages.some(p => p.partial) ? `No ${noun} in the partial result.` :
-      mine && view === 'Epics' ? 'No Epics with work assigned to you.' :
+      mine && view === 'Epics' ? 'No open Epics with work assigned to you.' :
       `No ${noun}${mine ? ' assigned to you' : ''} in this view.`;
     return { count, node: el('p', text, 'empty') };
   }

@@ -1,6 +1,6 @@
 import { planningLabel, quarter, same, type Choice, type Field, type Form, type Transition, type User, type Value } from '../shared.ts';
 import { api, check, id, invalid, Jira, key, Problem } from './http.ts';
-import { epicField, epicLinkType } from './read.ts';
+import { epicFields, epicLinkType } from './read.ts';
 
 type Option = { id?: string; name?: string; displayName?: string; value?: string };
 type Meta = {
@@ -73,7 +73,7 @@ type Model = Form & { meta: Meta[]; project: string; issueId?: string };
 export async function model(jira: Jira, input: Record<string, unknown>, planning: string[]): Promise<Model> {
   let meta: Meta[], project: string, type: string, issueId: string | undefined;
   let values: Record<string, unknown> | undefined;
-  const link = await epicField(jira);
+  const { link } = await epicFields(jira);
   if (input.key !== undefined) {
     const path = `${api}/issue/${key(input.key)}`;
     const [row, edit] = await Promise.all([jira.get(path), jira.get(`${path}/editmeta`)]);

@@ -16,10 +16,13 @@ type RawIssue = {
 };
 type RawComment = Omit<Comment, 'source' | 'html'> & { body: string; renderedBody?: string };
 export const epicLinkType = 'com.pyxis.greenhopper.jira:gh-epic-link';
-export async function epicField(jira: Jira) {
+export async function epicFields(jira: Jira) {
   const list: { id: string; schema?: { custom?: string } }[] = await jira.get(`${api}/field`);
-  const matches = list.filter(f => f.schema?.custom === epicLinkType && /^customfield_\d+$/.test(f.id));
-  return matches.length === 1 ? matches[0].id : undefined;
+  const find = (type: string) => {
+    const matches = list.filter(f => f.schema?.custom === type && /^customfield_\d+$/.test(f.id));
+    return matches.length === 1 ? matches[0].id : undefined;
+  };
+  return { link: find(epicLinkType), status: find('com.pyxis.greenhopper.jira:gh-epic-status') };
 }
 export function user(u: User): User {
   check(u && typeof u.name === 'string' && u.name, invalid, 502);
@@ -73,10 +76,10 @@ export async function comments(jira: Jira, issue: string): Promise<Page<Comment>
   return { items, partial: page.partial || new Set(items.map(c => c.id)).size !== items.length };
 }
 export async function readIssue(jira: Jira, issue: string, sharing = false): Promise<Issue> {
-  const [field, row, messages] = await Promise.all([
-    epicField(jira), jira.get(`${api}/issue/${key(issue)}`, { expand: 'renderedFields', fields: '*all,-comment,-worklog' }),
+  const [{ link: field }, row, messages] = await Promise.all([
+    epicFields(jira), jira.get(`${api}/issue/${key(issue)}`, { expand: 'renderedFields', fields: '*all,-comment,-worklog' }) as Promise<RawIssue>,
     comments(jira, issue),
-  ]) as [string | undefined, RawIssue, Page<Comment>];
+  ]);
   check(row.key === issue, 'Issue key changed. Reopen the current issue in Jira.', 409);
   const base = card(row, field);
   const f = row.fields;

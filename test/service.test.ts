@@ -134,15 +134,16 @@ test('board and Epic reads paginate, deduplicate, handle parallel sprints and ex
   assert.equal(sim.writes().length, 0);
 });
 
-test('the Epic directory spans the board, includes Done and reads children only on opening an Epic', async t => {
+test('the Epic directory skips completed Epics before paging and keeps Done children in detail', async t => {
   const { sim, call, issue } = await setup(t);
   const directory = (board: number, mine = false) => call<Page<Epic>>('/work', { board, view: 'Epics', mine });
   const start = sim.requests.length;
   const all = await directory(1);
-  assert.deepEqual(all.items.map(e => e.key), ['DOM-10', 'DOM-11', 'DOM-12']);
-  assert.equal(all.items[2].done, true);
-  assert.equal(all.items[2].name, 'Customer portal');
-  assert.deepEqual(sim.requests.slice(start).map(r => r.path), ['/board/1/epic']);
+  assert.deepEqual(all.items.map(e => e.key), ['DOM-10', 'DOM-11']);
+  assert.equal(all.items[0].name, 'Release readiness');
+  assert.deepEqual(sim.requests.slice(start).map(r => r.path), ['/board/1/epic', '/search']);
+  assert.equal(new URLSearchParams(sim.requests[start].query).get('done'), 'false');
+  assert.equal(new URLSearchParams(sim.requests[start + 1].query).get('jql'), 'id in (110,111)');
   assert.deepEqual((await directory(1, true)).items, [{ key: 'DOM-10', summary: 'Release readiness' }]);
   sim.rows.get('DOM-11')!.fields.assignee = sim.issue.fields.assignee;
   assert.deepEqual((await directory(1, true)).items.map(e => e.key), ['DOM-10', 'DOM-11']);
@@ -151,6 +152,21 @@ test('the Epic directory spans the board, includes Done and reads children only 
   assert.deepEqual((await directory(5)).items, []);
   assert(!sim.requests.some(r => r.path.startsWith('/epic/')));
   assert.equal((await issue('DOM-10')).children?.items.length, 8);
+});
+
+test('Epic Status and workflow completion each hide an Epic, including under Assigned to me', async t => {
+  const { sim, call } = await setup(t);
+  const directory = async (mine: boolean) => (await call<Page<Epic>>('/work', { board: 1, view: 'Epics', mine })).items.map(e => e.key);
+  const direct = sim.rows.get('DOM-11')!.fields;
+  direct.assignee = sim.issue.fields.assignee;
+  direct.customfield_17893!.value = 'Done';
+  sim.issue.fields.assignee = null; // Only a completed child of DOM-10 is assigned to me.
+  assert.deepEqual(await directory(false), ['DOM-10']);
+  assert.deepEqual(await directory(true), ['DOM-10']);
+  sim.rows.get('DOM-10')!.fields.status = statuses[3];
+  assert.deepEqual(await directory(false), []);
+  assert.deepEqual(await directory(true), []);
+  assert.equal(sim.writes().length, 0);
 });
 
 test('5,000 issues: filter before paging, spend 100 rows at most, and continue into backlog last', async t => {
@@ -174,10 +190,14 @@ test('5,000 issues: filter before paging, spend 100 rows at most, and continue i
   assert.equal(new Set([...first.items, ...second.items, ...third.items].map(i => i.id)).size, 245);
   const epics = await call<Page<Epic, Work['next']>>('/work', { board: 7, view: 'Epics' });
   assert.equal(epics.items.length, 100);
-  assert(epics.next && epics.items.every(i => i.done));
+  assert(epics.next);
+  assert.equal(epics.items[0].key, 'BIG-4655');
   const last = await call<Page<Epic>>('/work', { board: 7, view: 'Epics', cursor: epics.next });
-  assert.deepEqual(last.items.map(i => i.key), ['BIG-4747']);
+  assert.deepEqual(last.items.map(i => i.key), ['BIG-4755']);
   assert.equal(last.next, undefined);
+  const epicQueries = sim.requests.filter(r => r.path === '/board/7/epic').map(r => new URLSearchParams(r.query));
+  assert.deepEqual(epicQueries.map(q => [q.get('startAt'), q.get('done')]), [['0', 'false'], ['100', 'false']]);
+  assert.equal(sim.requests.filter(r => r.path === '/search').length, 2);
   assert.equal(queries().length, 4);
   await assert.rejects(call('/work', { board: 7, view: 'Epics', cursor: first.next }), /Board changed/);
   await assert.rejects(call('/work', { board: 7, view: 'List', cursor: first.next }), /Board changed/);
