@@ -1,4 +1,4 @@
-import type { Card, Comment, Issue, Page, Reference, Status, User } from '../shared.ts';
+import type { Card, Children, Comment, Issue, Page, Reference, Status, User } from '../shared.ts';
 import { agile, api, check, id, invalid, Jira, key, Problem } from './http.ts';
 import { content, shareSource } from './content.ts';
 
@@ -39,11 +39,30 @@ function card(row: RawIssue, field?: string): Card {
     epic: parent ? { key: key(parent), summary: f.epic?.summary ?? '' } : undefined,
   };
 }
-export async function cards(jira: Jira, path: string, field?: string, jql?: string): Promise<Page<Card>> {
+export async function cards(jira: Jira, path: string, field: string | undefined, jql: string, startAt: number, limit: number): Promise<Page<Card>> {
   const fields = ['project', 'issuetype', 'summary', 'status', 'assignee', 'priority', 'epic', 'updated', field].filter(Boolean).join(',');
-  const page = await jira.pages<RawIssue>(path, 'issues', { fields, ...(jql && { jql }) });
-  const unique = new Map(page.items.map(row => [row.id, card(row, field)]));
-  return { items: [...unique.values()], partial: page.partial };
+  const page = await jira.pages<RawIssue>(path, 'issues', { fields, ...(jql && { jql }) }, startAt, limit);
+  return { ...page, items: page.items.map(row => card(row, field)) };
+}
+export async function childrenPage(jira: Jira, issue: string, startAt: number, field?: string): Promise<Children> {
+  const page = await cards(jira, `${agile}/epic/${key(issue)}/issue`, field, '', startAt, 100);
+  const direct = page.items.filter(c => !c.subtask);
+  const items = [...new Map(direct.map(c => [c.id, c])).values()];
+  const children: Children = { ...page, items, partial: page.partial || items.some(c => !c.status.statusCategory?.key) };
+  if (page.next && !startAt && field && !children.partial) {
+    // Count over the whole Epic without downloading the remaining children.
+    const jql = `cf[${field.slice('customfield_'.length)}] = ${issue} AND issuetype in standardIssueTypes()`;
+    const count = async (clause: string) => (await jira.get(`${api}/search`, { jql: jql + clause, maxResults: '0' })).total;
+    try {
+      const [total, done] = await Promise.all([count(''), count(' AND statusCategory = Done')]);
+      const loadedDone = items.filter(c => c.status.statusCategory.key === 'done').length;
+      if (Number.isSafeInteger(total) && Number.isSafeInteger(done) && done >= loadedDone && total - done >= items.length - loadedDone)
+        children.progress = { total, done };
+    } catch (e) {
+      if (e instanceof Problem && [401, 429].includes(e.status)) throw e;
+    }
+  }
+  return children;
 }
 export async function comments(jira: Jira, issue: string): Promise<Page<Comment>> {
   const page = await jira.pages<RawComment>(`${api}/issue/${key(issue)}/comment`, 'comments', { expand: 'renderedBody' });
@@ -70,12 +89,10 @@ export async function readIssue(jira: Jira, issue: string, sharing = false): Pro
       if (!(e instanceof Problem && [403, 404].includes(e.status))) throw e;
     }
   }
-  let children: Page<Card> | undefined;
+  let children: Children | undefined;
   if (!sharing && base.type === 'Epic') {
     try {
-      children = await cards(jira, `${agile}/epic/${issue}/issue`, field);
-      children.items = children.items.filter(c => !c.subtask);
-      if (children.items.some(c => !c.status.statusCategory?.key)) children.partial = true;
+      children = await childrenPage(jira, issue, 0, field);
     } catch (e) {
       if (e instanceof Problem && [401, 429].includes(e.status)) throw e;
       children = { items: [], partial: true };

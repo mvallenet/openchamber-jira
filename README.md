@@ -10,13 +10,18 @@ Browse and edit Jira Software Data Center issues on a full-screen planning page 
 4. Optionally enter comma-separated keys in **DOM planning projects**, for example `DOM,OPS`. Leave this blank to follow standard Jira rules everywhere.
 5. Open **Jira** under **Pages** in the sidebar, check the destination and choose **Connect**. Verify your name and Jira version in the board footer. To work beside chat, open a project and chat and choose the Jira icon on the right.
 
+For a Git installation, use **Settings → Extensions → Check for updates**, then **Update** on Jira. OpenChamber checks the version on the branch you installed.
+
 **Credential storage:** OpenChamber 2.12.1 stores extension secrets in owner-only, unencrypted JSON. Other processes running as your OS user could read it. Use a trusted local machine. Only the extension's service reads the PAT through the host API. It sends a Bearer header to the confirmed site, rejects redirects and verifies TLS certificates. The service keeps a token fingerprint bound to the site and context path across restarts. A different destination requires a new token. To rotate credentials, replace the secret, choose **Reconnect** and verify the account again. Revoke old tokens in Jira.
 
 ## Work on a board
 
-- **Current work** shows all active Scrum sprints or the Kanban board. **Backlog** includes future Scrum sprints. An issue in several active sprints appears once. A Kanban sub-filter is applied when exposed by Jira; some installations omit the backlog mapping and may include extra work.
-- **Kanban** shows one column per status, even if Jira groups several statuses together. Focus a column and use Left/Right to move across the board. Open a card with Enter. **Back** restores your board position, filter and card focus. **List** sorts by the selected heading. **Epics** groups related work.
-- **Assigned to me** uses the connected Jira account. An Epic's progress always counts distinct, readable direct children across boards in the Done status category. Subtasks are excluded. **Progress unavailable** means the result could be incomplete.
+- Click the **board name** and type part of a name. Results show the board type and ID. Use the arrow keys and Enter to choose, or Escape to cancel. **More boards** continues the directory. On large sites, typing searches beyond the first page.
+- **Current work** covers active Scrum sprints or the Kanban board. **Backlog** opens unscheduled work and future Scrum sprints. The Kanban sub-filter is applied when Jira exposes it.
+- **Kanban** and **List** ask Jira for To Do, In Progress and Need Review first, then mapped backlog statuses. Done issues stay out of both views. The extension matches status and column names, including Ready, Doing, In Development and In Review. If none match, it uses Jira's non-Done categories. Some sites omit the backlog mapping; check the results against Jira.
+- Each load fetches **up to 100 issues** across sprints. **Load more** appends the next batch without duplicating cards. **Assigned to me** filters in Jira before paging. Changing the board, work scope or assignment filter starts a new result. **Refresh** starts over at the first page.
+- **Kanban** separates statuses even when Jira groups them in one column. Focus a column and use Left/Right to move across the board. Open a card with Enter. **Back** restores your board position, filter and card focus. **List** sorts loaded rows by the selected heading.
+- **Epics** groups issues in the selected scope, including Done. Open an Epic for its direct children across boards. **Load more** works in both places. Progress counts all distinct, readable direct children, including those outside the loaded page and the assignment filter. For large Epics the service requests totals from Jira without fetching the remaining issues. Subtasks are excluded. **Progress unavailable** means the counts could be incomplete.
 - Open an issue to see Jira's formatted description, comments, links and attachment references. Safe HTTPS links, including Confluence references, open using OpenChamber's browser preference. No linked page content is fetched by the extension. Restricted images and unsupported markup have fallbacks. Use **Open in Jira** for the original.
 
 ### Make a manual change
@@ -25,9 +30,9 @@ Browse and edit Jira Software Data Center issues on a full-screen planning page 
 
 **Edit issue** also lets you search for an assignable user and set **Epic Link** by key where editable. **Add Jira comment** posts to Jira with ordinary issue visibility. **Edit comment** preserves existing restrictions. Descriptions and comments use original wiki source. **Preview** is local and approximate; switching tabs creates no temporary Jira data. After saving, the extension reloads Jira's rendering.
 
-Drag a card to a highlighted status or choose **Change status** on the issue. Drag near a horizontal edge to scroll. A single transition with no fields runs immediately. Otherwise select the workflow action and supply any required fields. Cancelling the form makes no change.
+Drag a card to a highlighted status or choose **Change status** on the issue. Done destinations appear during a drag when Jira offers a transition. Drag near a horizontal edge to scroll. A single transition with no fields runs immediately. Otherwise select the workflow action and supply any required fields. Cancelling the form makes no change.
 
-The extension refreshes after saves, on return to the board, after the current agent completes a turn and every 60 seconds during active use. Hidden or idle views defer periodic reads. Use **Refresh** at any time. Editors keep unsaved text during refresh. If Jira changes, compare the latest issue before saving. Conflicting fields are checked again before submission; another writer could still change Jira between that check and the write. Cancel or Escape asks before discarding input. The full-screen page also uses OpenChamber's leave guard. Finish or copy a sidebar draft before closing the panel or changing connection settings.
+The extension refreshes after saves, on return to the board, after the current agent completes a turn and every 60 seconds during active use. Background refresh checks the open issue or the first board page. Going back checks the page containing the card. Hidden or idle views defer periodic reads. Editors keep unsaved text during refresh. If Jira changes, compare the latest issue before saving. Conflicting fields are checked again before submission; another writer could still change Jira between that check and the write. Cancel or Escape asks before discarding input. The full-screen page also uses OpenChamber's leave guard. Finish or copy a sidebar draft before closing the panel or changing connection settings.
 
 ## What goes to the agent
 
@@ -89,6 +94,7 @@ Setup downloads the pinned stock OpenChamber v2.12.1 checkout (`39b3bfa64cb8a92a
 2. Create a `DOM` Epic with quarter `2026Q4` and High priority. Change the planning label to `low`. On `DOC-1`, set the new Epic key, find `alex`, change status and post a Jira comment.
 3. Open `DOM-1` and send its context. Change **Global prompt**, return to chat and open **Doctoring** in the right panel. Try the formatted issue, its Runbook link and the oversized `DOM-50` handoff.
 4. On `DOM-1`, add a private note on a comment. Select “Verify the deployment window.” in the description and request “Include rollback time.” Send the combined draft. The scripted agent applies that specific fictional edit. The automated walkthrough also simulates a colleague changing the description during editing.
+5. Search for **Large board**. Of 5,000 fictional issues, 125 are active, 120 are in Backlog and 4,755 are Done. Kanban loads 100 active issues with one issue request. Choose **Load more** for the last 25 active issues and 75 backlog items, then again for the remaining 45. Switch to **Epics** to include Done.
 
 ### Verification scope
 

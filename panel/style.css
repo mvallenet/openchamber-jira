@@ -29,7 +29,23 @@ button.primary:hover:enabled { background: var(--oc-primary); filter: brightness
 :focus-visible { outline: 2px solid var(--oc-focus); outline-offset: 1px }
 nav { gap: 10px 14px; justify-content: flex-start }
 nav > .row { flex: 1 1 100%; gap: 8px }
-nav select[aria-label="Board"] { font-weight: 600; max-width: min(100%, 340px) }
+.board-picker { position: relative; flex: 1 1 200px; min-width: 0; max-width: 340px }
+.board-picker input { width: 100%; padding-left: 29px; font-weight: 600; text-overflow: ellipsis }
+.board-picker input:focus { font-weight: 400 }
+.board-picker::before, .board-picker::after { content: ''; position: absolute; pointer-events: none; color: var(--oc-muted) }
+.board-picker::before { left: 10px; top: calc(50% - 7px); width: 8px; height: 8px; border: 1.5px solid; border-radius: 50% }
+.board-picker::after { left: 18px; top: calc(50% + 4px); width: 6px; border-top: 1.5px solid; transform: rotate(45deg) }
+.board-menu {
+  position: absolute; top: calc(100% + 5px); z-index: 4; width: min(360px, 100vw - 20px);
+  max-height: min(360px, 62dvh); overflow: auto; overscroll-behavior: contain;
+  background: var(--oc-bg); border: 1px solid var(--oc-border); border-radius: var(--r); padding: 4px; box-shadow: 0 6px 20px #0002;
+}
+.board-menu ul { margin: 0; padding: 0 }
+.board-menu li, .board-menu > small:not(:empty) { display: flex; padding: 8px; gap: 12px; align-items: baseline }
+.board-menu li { border-radius: var(--r); cursor: pointer }
+.board-menu li[aria-selected=true] { color: var(--oc-primary-text); font-weight: 600 }
+.board-menu li:hover, .board-menu li.active { background: var(--oc-active) }
+.board-menu li small { margin-left: auto; white-space: nowrap; text-transform: capitalize; font-weight: 400 }
 .views, .wiki > .row { gap: 1px }
 .plain { border-color: transparent; background: transparent; text-align: left; padding: 4px 6px }
 .plain[aria-pressed=true] { background: var(--oc-active); color: var(--oc-primary-text) }
@@ -39,7 +55,7 @@ nav select[aria-label="Board"] { font-weight: 600; max-width: min(100%, 340px) }
 input, progress { accent-color: var(--oc-primary) }
 .key { font-size: .94em; font-weight: 600; color: var(--oc-primary-text); font-variant-numeric: tabular-nums }
 .empty { margin: 3em auto; text-align: center; color: var(--oc-muted) }
-.kanban { display: grid; gap: 12px; min-height: 100% }
+.kanban { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(225px, 1fr); gap: 12px; min-height: 100% }
 .column { padding: 0 8px 8px; border-radius: var(--r); background: var(--oc-muted-surface); min-height: 130px }
 .column > .row {
   position: sticky; top: -14px; padding: 9px 5px; background: var(--oc-muted-surface);
@@ -118,6 +134,7 @@ textarea { resize: vertical; font-family: var(--oc-mono, monospace) }
   nav, footer { padding-inline: 18px }
   nav > .row { flex-basis: auto }
   nav > .row:first-child { flex: 0 0 auto }
+  .board-picker { width: clamp(165px, 17vw, 280px); flex: none }
   nav > .row:nth-child(2) > small { margin-left: auto }
   .detail { padding-top: 16px }
 }

@@ -3,7 +3,7 @@
   "chrome": "159.0.8154.113",
   "node": "v24.16.0",
   "install": "zip",
-  "jiraRequests": 37,
+  "jiraRequests": 33,
   "providerRequests": 1,
   "exactHandoff": true,
   "manualWriteRequests": 0,

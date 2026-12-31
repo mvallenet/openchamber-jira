@@ -4,24 +4,33 @@ import { boardView, type View } from './board.ts';
 import { initialPrompt, trackTurn, transmit } from './chat.ts';
 import { capture, clearDetail, detail } from './detail.ts';
 import { checkConflict, createIssue } from './forms.ts';
+import { boardPicker } from './picker.ts';
 import { button, call, close, current, dialog, el, footer, host, label, main, nav, notice, popup, report, row, select } from './ui.ts';
 
 let site = '', planning = '';
 let navigation = 0, refreshId = 0, chatRevision = 0;
 let list: Page<Board> = { items: [], partial: false };
-let board = '', backlog = false, mine = false;
+let board: Board | undefined;
+let backlog = false, mine = false;
 let view: View = 'Kanban';
-let work: Work | undefined;
+const pages: Work[] = [];
 let reading: Issue | undefined;
 let back = { left: 0, top: 0, key: '' };
 const chat = el('small');
 const scope = el('small');
+scope.setAttribute('role', 'status');
+const more = button('Load more', async () => {
+  notice();
+  more.textContent = 'Loading…';
+  try { await refresh(undefined, pages.length); }
+  finally { more.textContent = 'Load more'; }
+});
 const promptKey = 'prompt';
 
 function setup(keepDraft = false) {
   navigation++;
-  current.connection = reading = work = undefined;
-  board = '';
+  current.connection = reading = board = undefined;
+  pages.length = 0;
   list = { items: [], partial: false };
   mine = backlog = false;
   view = 'Kanban';
@@ -46,7 +55,7 @@ async function connect(explicit: boolean) {
   const boards = await call<Page<Board>>('/boards');
   if (request !== navigation) return;
   list = boards;
-  board = String(list.items[0]?.id ?? '');
+  board = list.items[0];
   await load();
 }
 
@@ -67,26 +76,27 @@ async function globalPrompt() {
   }, 'primary'));
 }
 function controls() {
-  const picker = select('Board', list.items.map(b => [String(b.id), b.name]), board);
-  picker.onchange = () => {
-    board = picker.value;
+  const picker = boardPicker(list, board, async choice => {
+    board = choice;
     view = 'Kanban';
     backlog = false;
-    void load().catch(report);
-  };
+    await load();
+  });
   const period = select('Work', [['current', 'Current work'], ['backlog', 'Backlog']], backlog ? 'backlog' : 'current');
   period.onchange = () => { backlog = period.value === 'backlog'; void load().catch(report); };
   const filter = el('input');
   filter.type = 'checkbox';
   filter.checked = mine;
-  filter.onchange = () => { mine = filter.checked; renderBoard(); };
+  filter.onchange = () => { mine = filter.checked; void load().catch(report); };
   const assigned = label('Assigned to me', filter);
   assigned.className = 'filter';
   const views = row();
   views.classList.add('views');
   for (const name of ['Kanban', 'List', 'Epics'] as const) {
     const b = button(name, () => {
+      const reload = (name === 'Epics') !== (view === 'Epics');
       view = name;
+      if (reload) return load();
       for (const item of views.children) item.setAttribute('aria-pressed', String(item === b));
       renderBoard();
     }, 'plain');
@@ -94,7 +104,7 @@ function controls() {
     views.append(b);
   }
   const tools = row(picker, period, button('Refresh', manualRefresh), button('Create issue', () => createIssue(refresh, picker), 'primary end'));
-  nav.replaceChildren(tools, row(views, assigned, scope));
+  nav.replaceChildren(tools, row(views, assigned, scope, more));
   const c = current.connection!;
   footer.replaceChildren(el('small', `${c.user.displayName} · Jira ${c.version}`),
     button('Global prompt', globalPrompt, 'plain end'), button('Reconnect', setup, 'plain'));
@@ -107,13 +117,20 @@ function restore(pos: typeof back) {
   if (pos.key) main.querySelector<HTMLElement>(`[data-issue="${CSS.escape(pos.key)}"]`)?.focus({ preventScroll: true });
 }
 function renderBoard(pos?: typeof back) {
-  if (!work || reading) return;
-  const data = work;
+  if (!pages.length || reading) return;
+  const data = { ...pages[0], next: pages.at(-1)?.next, partial: pages.some(p => p.partial),
+    items: [...new Map(pages.flatMap(p => p.items.map(i => [i.id, i] as const))).values()],
+    statuses: [...new Map(pages.flatMap(p => p.statuses.map(s => [s.id, s] as const))).values()] };
   const count = mine ? data.items.filter(i => isMine(i, current.connection!.user)).length : data.items.length;
-  scope.textContent = [data.scope, `${count} ${count === 1 ? 'issue' : 'issues'}`, (data.partial || list.partial) && 'Partial data', data.warning].filter(Boolean).join(' · ');
-  main.replaceChildren(boardView(data, view, mine, open, refresh));
+  more.hidden = !data.next;
+  scope.textContent = [data.scope, `${count} ${count === 1 ? 'issue' : 'issues'}${data.next ? ' loaded' : ''}`,
+    (data.partial || list.partial) && 'Partial data', data.warning].filter(Boolean).join(' · ');
+  main.replaceChildren(boardView(data, view, mine, open, key => refresh(undefined, pageFor(key))));
   if (pos) restore(pos);
   else main.scrollTo(0, 0);
+}
+function pageFor(key: string) {
+  return Math.max(0, pages.findIndex(page => page.items.some(i => i.key === key)));
 }
 async function load(returning = false) {
   navigation++;
@@ -121,13 +138,14 @@ async function load(returning = false) {
   clearDetail();
   notice();
   scope.textContent = '';
+  more.hidden = true;
   controls();
-  if (returning && work) renderBoard(back);
+  if (returning && pages.length) renderBoard(back);
   else {
-    work = undefined;
-    main.replaceChildren(el('p', board ? 'Loading…' : list.partial ? 'Partial board list. Try refreshing.' : 'No accessible boards'));
+    pages.length = 0;
+    main.replaceChildren(el('p', board ? `Loading ${board.name}…` : list.partial ? 'Partial board list. Try refreshing.' : 'No accessible boards', 'empty'));
   }
-  if (board) await refresh();
+  if (board) await refresh(undefined, returning ? pageFor(back.key) : 0);
 }
 async function open(key: string) {
   const request = ++navigation;
@@ -155,33 +173,30 @@ async function manualRefresh() {
     const boards = await call<Page<Board>>('/boards');
     if (request !== navigation) return;
     list = boards;
-    if (!list.items.some(b => String(b.id) === board)) {
-      board = String(list.items[0]?.id ?? '');
-      return load();
-    }
-    if (work) renderBoard(position());
-    controls();
+    board = list.items.find(b => b.id === board?.id) ?? (list.next || list.partial ? board : list.items[0]);
+    return load();
   }
   await refresh();
 }
-async function refresh(created?: string) {
+async function refresh(created?: string, page = 0) {
   if (!current.connection) return;
+  if (created) return open(created);
   const request = navigation, serial = ++refreshId;
   const issue = reading;
-  const [boardResult, detailResult] = await Promise.allSettled([
-    board ? call<Work>('/work', { board, backlog }) : undefined,
-    issue ? call<Issue>('/issue', { key: issue.key }) : undefined,
-  ]);
-  if (request !== navigation || serial !== refreshId) return;
-  const changed = boardResult.status === 'fulfilled' && JSON.stringify(work) !== JSON.stringify(boardResult.value);
-  if (changed) work = boardResult.value;
-  if (created) return open(created);
-  if (!issue) {
-    // Keep focus and any drag in progress across unchanged background reads.
-    if (changed) renderBoard(position());
-    else if (!work && boardResult.status === 'rejected') main.replaceChildren(el('p', 'Board unavailable. Select another board or refresh.'));
-  } else if (detailResult.status === 'fulfilled' && detailResult.value) {
-    const latest = detailResult.value;
+  const stale = () => request !== navigation || serial !== refreshId;
+  try {
+    if (!issue) {
+      if (!board) return;
+      const cursor = pages[page - 1]?.next;
+      const latest = await call<Work>('/work', { board: board.id, backlog, epics: view === 'Epics', mine, cursor });
+      if (stale() || JSON.stringify(pages[page]) === JSON.stringify(latest)) return;
+      if (JSON.stringify(pages[page]?.next) !== JSON.stringify(latest.next)) pages.length = page;
+      pages[page] = latest;
+      renderBoard(position());
+      return;
+    }
+    const latest = await call<Issue>('/issue', { key: issue.key });
+    if (stale()) return;
     checkConflict(latest);
     if (JSON.stringify(issue) !== JSON.stringify(latest)) {
       const pos = position();
@@ -190,8 +205,11 @@ async function refresh(created?: string) {
       main.replaceChildren(detail(latest, mine, open, refresh));
       restore(pos);
     }
-  } else if (detailResult.status === 'rejected') throw detailResult.reason;
-  if (boardResult.status === 'rejected') throw boardResult.reason;
+  } catch (e) {
+    if (stale()) return;
+    if (!issue && !pages.length) main.replaceChildren(el('p', 'Board unavailable. Select another board or refresh.'));
+    throw e;
+  }
 }
 
 async function send() {
@@ -210,7 +228,7 @@ const active = () => visible && !document.hidden && Date.now() - activity < 120_
 let pending = false;
 function update() {
   pending = !active();
-  if (!pending && board) void refresh().catch(report);
+  if (!pending && board && !more.disabled) void refresh().catch(report);
 }
 function touch() {
   activity = Date.now();

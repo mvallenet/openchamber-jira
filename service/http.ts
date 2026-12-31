@@ -17,6 +17,10 @@ export function id(value: unknown) {
   check(/^\d+$/.test(String(value)) && (typeof value === 'string' || typeof value === 'number'));
   return String(value);
 }
+export function offset(value: unknown = 0) {
+  check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647);
+  return value;
+}
 export function key(value: unknown) {
   check(typeof value === 'string' && KEY.test(value), 'Invalid issue key.');
   return value;
@@ -158,25 +162,31 @@ export class Jira {
       (type === 'image/webp' && data.subarray(0, 4).toString() === 'RIFF' && data.subarray(8, 12).toString() === 'WEBP'));
     return { type, base64: data.toString('base64') };
   }
-  async pages<T>(path: string, field: string, query: Query = {}): Promise<Page<T>> {
+  async pages<T>(path: string, field: string, query: Query = {}, startAt = 0, limit = Infinity): Promise<Page<T>> {
     const items: T[] = [];
     let total: number | undefined;
     for (let page = 0; page < 200; page++) {
       try {
-        const start = items.length;
-        const data = await this.get(path, { ...query, startAt: String(start), maxResults: '100' });
+        const start = startAt + items.length;
+        const size = Math.min(100, limit - items.length);
+        const data = await this.get(path, { ...query, startAt: String(start), maxResults: String(size) });
         const rows = data[field];
-        check(Array.isArray(rows), invalid, 502);
+        check(Array.isArray(rows) && rows.length <= limit - items.length, invalid, 502);
         // Scoped create metadata uses start/last; Agile pages use startAt/isLast.
         const offset = data.startAt ?? data.start;
         const last = data.isLast ?? data.last;
         if ((offset !== undefined && offset !== start) || (total !== undefined && data.total !== total)) break;
         if (Number.isInteger(data.total)) total = data.total;
         items.push(...rows);
-        if (total !== undefined && items.length >= total)
-          return { items, partial: items.length !== total || last === false };
-        if (last === true) return { items, partial: total !== undefined && total > items.length };
-        if (!rows.length || (total === undefined && last !== false)) break;
+        const end = startAt + items.length;
+        if (total !== undefined && end >= total)
+          return { items, partial: end !== total || last === false };
+        if (last === true) return { items, partial: total !== undefined && total > end };
+        if (!rows.length) break;
+        // Respect a lower site page size on large collections instead of chasing every page.
+        if (items.length === limit || (limit < Infinity && (total === undefined || total > startAt + limit)))
+          return { items, partial: false, next: end };
+        if (total === undefined && last !== false) break;
       } catch (e) {
         if (!items.length || (e instanceof Problem && [401, 403, 429].includes(e.status))) throw e;
         break;

@@ -1,4 +1,4 @@
-import { isMine, type Content, type Issue, type Transition } from '../shared.ts';
+import { isMine, type Children, type Content, type Issue, type Transition } from '../shared.ts';
 import { annotation } from './chat.ts';
 import { link } from './board.ts';
 import { comment, editIssue, move } from './forms.ts';
@@ -76,6 +76,41 @@ export function capture(issue?: Issue) {
   selection.style.left = `${Math.max(4, Math.min(innerWidth - selection.offsetWidth - 8, rect.left))}px`;
 }
 
+function epicChildren(issue: Issue, page: Children, mine: boolean, open: (key: string) => Promise<void>) {
+  const section = el('section');
+  const children = new Map(page.items.map(i => [i.id, i]));
+  let partial = page.partial;
+  const render = (next?: number) => {
+    const items = [...children.values()];
+    const progress = next ? page.progress : { total: items.length, done: items.filter(c => c.status.statusCategory?.key === 'done').length };
+    section.replaceChildren(el('h2', 'Epic progress'));
+    if (partial || !progress) section.append(el('p', 'Progress unavailable'));
+    else if (!progress.total) section.append(el('p', 'No issues'));
+    else {
+      const { done, total } = progress;
+      const bar = el('progress');
+      bar.setAttribute('aria-label', 'Overall Epic progress');
+      bar.max = total;
+      bar.value = done;
+      section.append(el('strong', `${done} of ${total} done · ${Math.round(100 * done / total)}%`), bar);
+    }
+    const shown = mine ? items.filter(c => isMine(c, current.connection!.user)) : items;
+    if (mine) section.append(el('small', `${shown.length} assigned to me${next ? ' loaded' : ''} · progress covers the whole Epic`));
+    const group = el('div', '', 'children');
+    for (const child of shown) group.append(row(link(child, open), el('small', child.status.name, 'end')));
+    section.append(group);
+    if (next) section.append(button('Load more', async () => {
+      const more = await call<Children>('/children', { key: issue.key, startAt: next });
+      if (!section.isConnected) return;
+      for (const child of more.items) children.set(child.id, child);
+      partial ||= more.partial;
+      render(more.next);
+    }));
+  };
+  render(page.next);
+  return section;
+}
+
 type Rights = { add: boolean; own: boolean; all: boolean };
 export function detail(issue: Issue, mine: boolean, open: (key: string) => Promise<void>, reload: () => Promise<void>) {
   const box = el('div', '', 'detail');
@@ -102,25 +137,7 @@ export function detail(issue: Issue, mine: boolean, open: (key: string) => Promi
     metadata.append(el('dt', name), el('dd', value));
   box.append(row(el('small', issue.type, 'key'), el('span', issue.status.name, 'pill')), title, actions, metadata);
   if (issue.epic) box.append(row(el('small', 'Epic'), link(issue.epic, open)));
-  if (issue.children) {
-    const children = issue.children.items;
-    const done = children.filter(c => c.status.statusCategory?.key === 'done').length;
-    const total = children.length;
-    box.append(el('h2', 'Epic progress'));
-    if (issue.children.partial || !total) box.append(el('p', issue.children.partial ? 'Progress unavailable' : 'No issues'));
-    else {
-      const bar = el('progress');
-      bar.setAttribute('aria-label', 'Overall Epic progress');
-      bar.max = total;
-      bar.value = done;
-      box.append(el('strong', `${done} of ${total} done · ${Math.round(100 * done / total)}%`), bar);
-    }
-    const shown = mine ? children.filter(c => isMine(c, current.connection!.user)) : children;
-    if (mine) box.append(el('small', `${shown.length} assigned to me · progress covers the whole Epic`));
-    const group = el('div', '', 'children');
-    for (const child of shown) group.append(row(link(child, open), el('small', child.status.name, 'end')));
-    box.append(group);
-  }
+  if (issue.children) box.append(epicChildren(issue, issue.children, mine, open));
   box.append(el('h2', 'Description'), issue.description.source ? article(issue.description, 'description') : el('small', 'No description'));
   for (const ref of issue.links) box.append(row(el('small', ref.relation), link(ref, open)));
   for (const ref of issue.subtasks) box.append(row(el('small', 'Subtask'), link(ref, open)));

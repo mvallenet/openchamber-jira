@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Connection } from '../shared.ts';
-import { api, check, destination, invalid, Jira, key, Problem } from './http.ts';
-import { readIssue, user } from './read.ts';
+import { api, check, destination, invalid, Jira, key, offset, Problem } from './http.ts';
+import { childrenPage, readIssue, user } from './read.ts';
 import { boards, work } from './boards.ts';
 import { model, projects, transitions, types, users } from './fields.ts';
 import { permission, save as write } from './write.ts';
@@ -81,8 +81,9 @@ export function operations(dir: string, readSettings: () => Promise<Settings>) {
       }
       const operate = async () => {
         switch (path) {
-          case '/boards': return boards(jira);
-          case '/work': return work(jira, input.board, input.backlog === true);
+          case '/boards': return boards(jira, input.name, input.startAt);
+          case '/work': return work(jira, input);
+          case '/children': return childrenPage(jira, key(input.key), offset(input.startAt));
           case '/issue': return readIssue(jira, key(input.key));
           case '/handoff': return readIssue(jira, key(input.key), true);
           case '/permissions': return permission(jira, key(input.key));

@@ -263,6 +263,10 @@ function id(value) {
   check(/^\d+$/.test(String(value)) && (typeof value === "string" || typeof value === "number"));
   return String(value);
 }
+function offset(value = 0) {
+  check(typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2147483647);
+  return value;
+}
 function key(value) {
   check(typeof value === "string" && KEY.test(value), "Invalid issue key.");
   return value;
@@ -420,15 +424,16 @@ class Jira {
     check(type === "image/png" && data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" || type === "image/jpeg" && data.subarray(0, 3).toString("hex") === "ffd8ff" || type === "image/gif" && /^GIF8[79]a$/.test(data.subarray(0, 6).toString()) || type === "image/webp" && data.subarray(0, 4).toString() === "RIFF" && data.subarray(8, 12).toString() === "WEBP");
     return { type, base64: data.toString("base64") };
   }
-  async pages(path, field, query = {}) {
+  async pages(path, field, query = {}, startAt = 0, limit = Infinity) {
     const items = [];
     let total;
     for (let page = 0;page < 200; page++) {
       try {
-        const start = items.length;
-        const data = await this.get(path, { ...query, startAt: String(start), maxResults: "100" });
+        const start = startAt + items.length;
+        const size = Math.min(100, limit - items.length);
+        const data = await this.get(path, { ...query, startAt: String(start), maxResults: String(size) });
         const rows = data[field];
-        check(Array.isArray(rows), invalid, 502);
+        check(Array.isArray(rows) && rows.length <= limit - items.length, invalid, 502);
         const offset = data.startAt ?? data.start;
         const last = data.isLast ?? data.last;
         if (offset !== undefined && offset !== start || total !== undefined && data.total !== total)
@@ -436,11 +441,16 @@ class Jira {
         if (Number.isInteger(data.total))
           total = data.total;
         items.push(...rows);
-        if (total !== undefined && items.length >= total)
-          return { items, partial: items.length !== total || last === false };
+        const end = startAt + items.length;
+        if (total !== undefined && end >= total)
+          return { items, partial: end !== total || last === false };
         if (last === true)
-          return { items, partial: total !== undefined && total > items.length };
-        if (!rows.length || total === undefined && last !== false)
+          return { items, partial: total !== undefined && total > end };
+        if (!rows.length)
+          break;
+        if (items.length === limit || limit < Infinity && (total === undefined || total > startAt + limit))
+          return { items, partial: false, next: end };
+        if (total === undefined && last !== false)
           break;
       } catch (e) {
         if (!items.length || e instanceof Problem && [401, 403, 429].includes(e.status))
@@ -8915,11 +8925,30 @@ function card(row, field) {
     epic: parent ? { key: key(parent), summary: f.epic?.summary ?? "" } : undefined
   };
 }
-async function cards(jira, path, field, jql) {
+async function cards(jira, path, field, jql, startAt, limit) {
   const fields = ["project", "issuetype", "summary", "status", "assignee", "priority", "epic", "updated", field].filter(Boolean).join(",");
-  const page = await jira.pages(path, "issues", { fields, ...jql && { jql } });
-  const unique = new Map(page.items.map((row) => [row.id, card(row, field)]));
-  return { items: [...unique.values()], partial: page.partial };
+  const page = await jira.pages(path, "issues", { fields, ...jql && { jql } }, startAt, limit);
+  return { ...page, items: page.items.map((row) => card(row, field)) };
+}
+async function childrenPage(jira, issue, startAt, field) {
+  const page = await cards(jira, `${agile}/epic/${key(issue)}/issue`, field, "", startAt, 100);
+  const direct = page.items.filter((c) => !c.subtask);
+  const items = [...new Map(direct.map((c) => [c.id, c])).values()];
+  const children = { ...page, items, partial: page.partial || items.some((c) => !c.status.statusCategory?.key) };
+  if (page.next && !startAt && field && !children.partial) {
+    const jql = `cf[${field.slice("customfield_".length)}] = ${issue} AND issuetype in standardIssueTypes()`;
+    const count = async (clause) => (await jira.get(`${api}/search`, { jql: jql + clause, maxResults: "0" })).total;
+    try {
+      const [total, done] = await Promise.all([count(""), count(" AND statusCategory = Done")]);
+      const loadedDone = items.filter((c) => c.status.statusCategory.key === "done").length;
+      if (Number.isSafeInteger(total) && Number.isSafeInteger(done) && done >= loadedDone && total - done >= items.length - loadedDone)
+        children.progress = { total, done };
+    } catch (e) {
+      if (e instanceof Problem && [401, 429].includes(e.status))
+        throw e;
+    }
+  }
+  return children;
 }
 async function comments(jira, issue) {
   const page = await jira.pages(`${api}/issue/${key(issue)}/comment`, "comments", { expand: "renderedBody" });
@@ -8954,10 +8983,7 @@ async function readIssue(jira, issue, sharing = false) {
   let children;
   if (!sharing && base.type === "Epic") {
     try {
-      children = await cards(jira, `${agile}/epic/${issue}/issue`, field);
-      children.items = children.items.filter((c) => !c.subtask);
-      if (children.items.some((c) => !c.status.statusCategory?.key))
-        children.partial = true;
+      children = await childrenPage(jira, issue, 0, field);
     } catch (e) {
       if (e instanceof Problem && [401, 429].includes(e.status))
         throw e;
@@ -8987,12 +9013,18 @@ async function readIssue(jira, issue, sharing = false) {
 }
 
 // service/boards.ts
-async function boards(jira) {
-  const page = await jira.pages(`${agile}/board`, "values");
+var activeName = (name = "") => /^(todo|ready|inprogress|doing|indevelopment|needs?review|inreview|review)$/i.test(name.replace(/[\s_-]+/g, ""));
+async function boards(jira, name = "", startAt) {
+  check(typeof name === "string" && name.length <= 255);
+  const page = await jira.pages(`${agile}/board`, "values", name ? { name } : {}, offset(startAt), 100);
   return { ...page, items: page.items.map(({ id, name, type }) => ({ id, name, type })) };
 }
-async function work(jira, board, backlog) {
-  const path = `${agile}/board/${id(board)}`;
+async function work(jira, input) {
+  const path = `${agile}/board/${id(input.board)}`;
+  const backlog = input.backlog === true, epics = input.epics === true;
+  const cursor = input.cursor;
+  check(cursor === undefined || cursor && typeof cursor === "object" && "source" in cursor && "startAt" in cursor);
+  let startAt = offset(cursor?.startAt);
   const [config, all, field] = await Promise.all([
     jira.get(`${path}/configuration`),
     jira.get(`${api}/status`),
@@ -9001,47 +9033,94 @@ async function work(jira, board, backlog) {
   check(Array.isArray(config.columnConfig?.columns) && Array.isArray(all), invalid, 502);
   const statuses = new Map;
   const available = new Map(all.map((s) => [s.id, s]));
+  const active = new Set;
   const queued = new Set;
   for (const column of config.columnConfig.columns) {
+    const isBacklog = column.isBacklog || column.type === "backlog" || /^backlog$/i.test(column.name?.trim());
     for (const s of column.statuses) {
-      const status = available.get(id(s.id)) ?? s;
-      if (column.isBacklog || column.type === "backlog")
-        queued.add(status.id);
-      if (backlog || !queued.has(status.id))
-        statuses.set(status.id, status);
+      const statusId = id(s.id);
+      const status = available.get(statusId) ?? s;
+      statuses.set(statusId, status);
+      if (status.statusCategory?.key === "done")
+        continue;
+      if (isBacklog || /^backlog$/i.test(status.name?.trim()))
+        queued.add(statusId);
+      else if (activeName(status.name) || activeName(column.name))
+        active.add(statusId);
     }
   }
-  const unique = new Map;
+  if (!active.size)
+    for (const [statusId, status] of statuses) {
+      if (!queued.has(statusId) && status.statusCategory?.key !== "done")
+        active.add(statusId);
+    }
+  const sources = [];
   let partial = false;
   let scope = backlog ? "Backlog" : "Current work";
   let warning;
-  function add(page, sprint) {
-    partial ||= page.partial;
-    for (const issue of page.items) {
-      if (!backlog && queued.has(issue.status.id))
-        continue;
-      if (!unique.has(issue.id))
-        unique.set(issue.id, { ...issue, sprint });
-      statuses.set(issue.status.id, issue.status);
-    }
-  }
+  const clauses = [];
+  if (!epics)
+    clauses.push("statusCategory != Done");
+  if (input.mine === true)
+    clauses.push("assignee = currentUser()");
   const type = config.type ?? (await jira.get(path)).type;
   if (backlog)
-    add(await cards(jira, `${path}/backlog`, field));
+    sources.push({ path: `${path}/backlog` });
   if (type === "scrum") {
     const sprints = await jira.pages(`${path}/sprint`, "values", { state: backlog ? "future" : "active" });
     partial ||= sprints.partial;
     for (const sprint of sprints.items)
-      add(await cards(jira, `${path}/sprint/${id(sprint.id)}/issue`, field), sprint.name);
+      sources.push({ path: `${path}/sprint/${id(sprint.id)}/issue`, sprint: sprint.name });
     const names = sprints.items.map((s) => s.name).join(" · ");
     scope = backlog ? ["Backlog", names].filter(Boolean).join(" · ") : names || "No active sprint. Open Backlog to plan work.";
   } else if (!backlog) {
-    const jql = config.subQuery?.query ?? config.subQuery?.jql ?? (typeof config.subQuery === "string" ? config.subQuery : "");
-    add(await cards(jira, `${path}/issue`, field, jql));
+    const sub = config.subQuery?.query ?? config.subQuery?.jql ?? (typeof config.subQuery === "string" ? config.subQuery : "");
+    if (sub)
+      clauses.push(`(${sub})`);
+    sources.push({ path: `${path}/issue` });
     if (!queued.size)
       warning = "Jira may include backlog work in these board results.";
   }
-  return { items: [...unique.values()], statuses: [...statuses.values()], partial, scope, warning };
+  const tiers = epics ? [] : [active, queued].filter((ids) => ids.size);
+  if (!tiers.length)
+    tiers.push(new Set);
+  const queries = tiers.flatMap((ids) => sources.map((s) => ({
+    ...s,
+    ids,
+    source: `${s.path}:${[...ids]}`,
+    jql: [...clauses, ids.size && `status in (${[...ids]})`].filter(Boolean).join(" AND ")
+  })));
+  const first = cursor ? queries.findIndex((q) => q.source === cursor.source) : 0;
+  check(first >= 0, "Board changed. Refresh to reload the first page.", 409);
+  const unique = new Map;
+  let remaining = 100;
+  let next;
+  for (const q of queries.slice(first)) {
+    if (!remaining) {
+      next = { source: q.source, startAt: 0 };
+      break;
+    }
+    const page = await cards(jira, q.path, field, q.jql, startAt, remaining);
+    remaining -= page.items.length;
+    for (const issue of page.items) {
+      if (!epics && issue.status.statusCategory?.key === "done")
+        continue;
+      if (q.ids.size && !q.ids.has(issue.status.id))
+        continue;
+      if (!unique.has(issue.id))
+        unique.set(issue.id, { ...issue, sprint: q.sprint });
+      statuses.set(issue.status.id, issue.status);
+    }
+    partial ||= page.partial;
+    if (page.next) {
+      next = { source: q.source, startAt: page.next };
+      break;
+    }
+    startAt = 0;
+  }
+  const items = [...unique.values()];
+  const ordered = [...statuses.values()].filter((s) => !queued.has(s.id) || items.some((i) => i.status.id === s.id)).sort((a, b) => Number(queued.has(a.id)) - Number(queued.has(b.id)));
+  return { items, statuses: ordered, partial, next, scope, warning };
 }
 
 // service/fields.ts
@@ -9409,9 +9488,11 @@ function operations(dir, readSettings) {
       const operate = async () => {
         switch (path) {
           case "/boards":
-            return boards(jira);
+            return boards(jira, input.name, input.startAt);
           case "/work":
-            return work(jira, input.board, input.backlog === true);
+            return work(jira, input);
+          case "/children":
+            return childrenPage(jira, key(input.key), offset(input.startAt));
           case "/issue":
             return readIssue(jira, key(input.key));
           case "/handoff":

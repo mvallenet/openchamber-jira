@@ -4,7 +4,7 @@ import { button, call, current, el, main, report, row } from './ui.ts';
 
 export type View = 'Kanban' | 'List' | 'Epics';
 type Open = (key: string) => Promise<void>;
-const sort = { by: 'Key', direction: 1 };
+const sort = { by: '', direction: 1 };
 
 export function link(issue: Reference, open: Open, cls = 'plain') {
   const b = button(`${issue.key} ${issue.summary}`.trim(), () => open(issue.key), cls);
@@ -20,9 +20,8 @@ function card(issue: Card, open: Open) {
   return b;
 }
 
-function kanban(work: Work, items: Card[], open: Open, reload: () => Promise<void>) {
+function kanban(work: Work, items: Card[], open: Open, reload: Open) {
   const board = el('div', '', 'kanban');
-  board.style.gridTemplateColumns = `repeat(${work.statuses.length}, minmax(225px, 1fr))`;
   let drag: { issue: Card; actions: Promise<Transition[]> } | undefined;
   let scroll = 0;
   let speed = 0;
@@ -35,7 +34,10 @@ function kanban(work: Work, items: Card[], open: Open, reload: () => Promise<voi
     drag = undefined;
     cancelAnimationFrame(scroll);
     scroll = speed = 0;
-    board.querySelectorAll('.allowed').forEach(n => n.classList.remove('allowed'));
+    for (const column of board.querySelectorAll<HTMLElement>('.allowed')) {
+      column.classList.remove('allowed');
+      column.hidden = column.dataset.category === 'done';
+    }
   }
   board.ondragover = event => {
     if (!drag) return;
@@ -50,12 +52,15 @@ function kanban(work: Work, items: Card[], open: Open, reload: () => Promise<voi
     const name = status.name || `Status ${status.id}`;
     column.dataset.status = status.id;
     column.dataset.category = status.statusCategory?.key ?? '';
+    column.hidden = column.dataset.category === 'done';
     column.setAttribute('aria-label', name);
     column.tabIndex = 0;
     column.onkeydown = e => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
-      const next = e.key === 'ArrowLeft' ? column.previousElementSibling : column.nextElementSibling;
+      const direction = e.key === 'ArrowLeft' ? 'previousElementSibling' : 'nextElementSibling';
+      let next = column[direction];
+      while (next instanceof HTMLElement && next.hidden) next = next[direction];
       if (next instanceof HTMLElement) {
         next.focus({ preventScroll: true });
         main.scrollTo({ left: next.offsetLeft - board.offsetLeft });
@@ -75,8 +80,11 @@ function kanban(work: Work, items: Card[], open: Open, reload: () => Promise<voi
         drag = { issue, actions };
         void actions.then(rows => {
           if (drag?.actions !== actions) return;
-          for (const target of board.querySelectorAll<HTMLElement>('.column'))
-            target.classList.toggle('allowed', target !== column && rows.some(t => t.to.id === target.dataset.status));
+          for (const target of board.querySelectorAll<HTMLElement>('.column')) {
+            if (target === column || !rows.some(t => t.to.id === target.dataset.status)) continue;
+            target.classList.add('allowed');
+            target.hidden = false;
+          }
         }).catch(report);
       };
       column.append(node);
@@ -89,7 +97,7 @@ function kanban(work: Work, items: Card[], open: Open, reload: () => Promise<voi
       end();
       if (issue.status.id === status.id) return;
       void actions.then(rows => {
-        if (board.isConnected) return move(issue, rows, status.id, reload);
+        if (board.isConnected) return move(issue, rows, status.id, () => reload(issue.key));
       }).catch(report);
     };
     board.append(column);
@@ -107,7 +115,8 @@ function list(items: Card[], open: Open) {
   function render() {
     body.replaceChildren();
     const get = columns[sort.by];
-    for (const item of [...items].sort((a, b) => sort.direction * get(a).localeCompare(get(b), undefined, { numeric: true }))) {
+    const ordered = sort.by ? [...items].sort((a, b) => sort.direction * get(a).localeCompare(get(b), undefined, { numeric: true })) : items;
+    for (const item of ordered) {
       const tr = body.insertRow();
       for (const [name, value] of Object.entries(columns)) {
         const td = tr.insertCell();
@@ -151,7 +160,7 @@ function epics(work: Work, items: Card[], open: Open) {
   }
   return wrapper;
 }
-export function boardView(work: Work, view: View, mine: boolean, open: Open, reload: () => Promise<void>) {
+export function boardView(work: Work, view: View, mine: boolean, open: Open, reload: Open) {
   const items = mine ? work.items.filter(i => isMine(i, current.connection!.user)) : work.items;
   if (!items.length) return el('p', work.partial ? 'No issues in the partial result.' :
     mine ? 'No issues assigned to you in this view.' : 'No issues in this view.', 'empty');

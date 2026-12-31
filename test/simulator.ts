@@ -6,8 +6,8 @@ import type { User } from '../shared.ts';
 
 export const me = { key: 'u1', name: 'alex', displayName: 'Alex Lee' };
 const sam = { key: 'u2', name: 'sam', displayName: 'Sam Reed' };
-export const statuses = ['Ready', 'In development', 'In review', 'Done'].map((name, i) => ({
-  id: String(10 + i), name, statusCategory: { key: ['new', 'indeterminate', 'indeterminate', 'done'][i] },
+export const statuses = ['Ready', 'In development', 'In review', 'Done', 'Backlog', 'To Do', 'In Progress', 'Need Review'].map((name, i) => ({
+  id: String(10 + i), name, statusCategory: { key: ['new', 'indeterminate', 'indeterminate', 'done', 'new', 'new', 'indeterminate', 'indeterminate'][i] },
 }));
 export const summary = 'Check the release checklist';
 export const source = 'Verify the deployment window.';
@@ -31,6 +31,7 @@ const boards = [
   { id: 1, name: 'Domain Board', type: 'scrum' }, { id: 2, name: 'Doctoring', type: 'kanban' },
   { id: 3, name: 'Between sprints', type: 'scrum' }, { id: 4, name: 'Restricted', type: 'kanban' },
   { id: 5, name: 'Empty', type: 'kanban' }, { id: 6, name: 'Unavailable', type: 'kanban' },
+  { id: 7, name: 'Large board', type: 'kanban' },
 ];
 const priorities = ['Highest', 'High', 'Medium', 'Low', 'Lowest'].map((name, i) => ({ id: String(i + 1), name }));
 const components = [{ id: '60', name: 'Platform' }, { id: '61', name: 'Design' }];
@@ -84,6 +85,9 @@ export async function simulator(single = false) {
     rateLimit: false, omitLink: false, offline: false, pause: undefined as ((path: string) => Promise<void>) | undefined };
   const issue = sample('DOM-1', summary, 1, me, '1', single ? '' : 'DOM-10');
   const rows = new Map<string, Row>();
+  const large = new Map<string, Row>();
+  const extraSprint: Row[] = [];
+  const extraBoards: typeof boards = [];
   const messages = new Map<string, Message[]>();
   rows.set(issue.key, issue);
   if (!single) {
@@ -133,12 +137,21 @@ export async function simulator(single = false) {
     if (config.redirect) return res.writeHead(302, { location: 'https://outside.example.test/' }).end();
     if (config.rateLimit) return res.writeHead(429, { 'retry-after': '60' }).end();
     if (config.denied) return json({}, 403);
-    const page = (items: unknown[], field = 'values') => {
+    const jql = url.searchParams.get('jql') ?? '';
+    const page = (items: unknown[], field = 'values', cap = 2) => {
       const startAt = Number(url.searchParams.get('startAt'));
-      const values = config.incomplete === path && startAt ? [] : items.slice(startAt, startAt + 2);
+      const maxResults = Math.min(cap, Number(url.searchParams.get('maxResults') ?? cap));
+      const values = config.incomplete === path && startAt ? [] : items.slice(startAt, startAt + maxResults);
       if (path.startsWith('/issue/createmeta/'))
         return json({ start: startAt, size: values.length, last: startAt + values.length === items.length, values });
-      return json({ startAt, total: items.length, maxResults: 2, [field]: values });
+      return json({ startAt, total: items.length, maxResults, [field]: values });
+    };
+    const issues = (items: Row[], cap = 100) => {
+      if (jql.includes('statusCategory != Done')) items = items.filter(i => i.fields.status.statusCategory.key !== 'done');
+      if (jql.includes('assignee = currentUser()')) items = items.filter(i => i.fields.assignee?.key === me.key);
+      const ids = /status in \(([\d,]+)\)/.exec(jql)?.[1].split(',');
+      if (ids) items = items.filter(i => ids.includes(i.fields.status.id));
+      return page(cards(items), 'issues', cap);
     };
     const success = (data?: unknown) => {
       if (config.dropResponse) return res.destroy();
@@ -154,25 +167,42 @@ export async function simulator(single = false) {
       case '/project': return json([{ key: 'DOM', name: 'Domain' }, { key: 'DOC', name: 'Documentation' }]);
       case '/user/assignable/search': return json([me, sam].filter(u => u.name.includes(url.searchParams.get('username') || '')));
       case '/mypermissions': return json({ permissions: { ADD_COMMENTS: { havePermission: true }, EDIT_OWN_COMMENTS: { havePermission: true } } });
-      case '/board': return page(single ? boards.slice(0, 1) : boards);
+      case '/board': {
+        const name = url.searchParams.get('name')?.toLowerCase() ?? '';
+        const choices = single ? boards.slice(0, 1) : [...boards, ...extraBoards];
+        return page(choices.filter(b => b.name.toLowerCase().includes(name)));
+      }
       case '/board/2': return json(boards[1]);
       case '/board/3/sprint': return page([]);
       case '/board/1/sprint': return page(url.searchParams.get('state') === 'future' ? [{ id: 43, name: 'Sprint 43' }] :
         [{ id: 42, name: 'Sprint 42' }, ...single ? [] : [{ id: 44, name: 'Operations' }, { id: 45, name: 'Docs' }]]);
-      case '/board/1/sprint/42/issue': return page(cards(select('DOM-1', 'DOM-2', 'DOM-3', 'DOM-10', 'DOM-8')), 'issues');
-      case '/board/1/sprint/43/issue': return page(cards(select('DOM-52')), 'issues');
-      case '/board/1/sprint/44/issue': return page(cards(select('DOM-2', 'DOM-4', 'DOM-5', 'DOM-50')), 'issues');
-      case '/board/1/sprint/45/issue': return page(cards(select('DOC-1', 'DOC-2')), 'issues');
-      case '/board/1/backlog': return page(cards([...select('DOM-51', 'DOM-11'), ...[...rows.values()].filter(r => Number(r.id) > 500)]), 'issues');
-      case '/board/3/backlog': case '/board/2/backlog': return page(cards(select('DOM-51')), 'issues');
-      case '/board/5/issue': return page([], 'issues');
+      case '/board/1/sprint/42/issue': return issues([...select('DOM-1', 'DOM-2', 'DOM-3', 'DOM-10', 'DOM-8'), ...extraSprint]);
+      case '/board/1/sprint/43/issue': return issues(select('DOM-52'));
+      case '/board/1/sprint/44/issue': return issues(select('DOM-2', 'DOM-4', 'DOM-5', 'DOM-50'));
+      case '/board/1/sprint/45/issue': return issues(select('DOC-1', 'DOC-2'));
+      case '/board/1/backlog': return issues([...select('DOM-51', 'DOM-11'), ...[...rows.values()].filter(r => Number(r.id) > 500)]);
+      case '/board/3/backlog': case '/board/2/backlog': return issues(select('DOM-51'));
+      case '/board/5/issue': return issues([]);
       case '/board/2/issue':
-        if (url.searchParams.get('jql') !== 'fixVersion in unreleasedVersions() OR fixVersion is EMPTY') return json({}, 400);
-        return page(cards(select('DOC-1', 'DOC-2', 'DOC-3', 'DOM-1', 'DOM-6', 'DOM-7', 'DOM-50')), 'issues');
+        if (!jql.includes('(fixVersion in unreleasedVersions() OR fixVersion is EMPTY)')) return json({}, 400);
+        return issues(select('DOC-1', 'DOC-2', 'DOC-3', 'DOM-1', 'DOM-6', 'DOM-7', 'DOM-8', 'DOM-50'));
+      case '/board/7/issue':
+      case '/board/7/backlog':
+        if (!large.size) for (let i = 1; i <= 5000; i++) {
+          const item = sample(`BIG-${i}`, `Large board issue ${i}`, i <= 4755 ? 3 : i <= 4875 ? 4 : 5 + i % 3);
+          large.set(item.key, item);
+        }
+        return issues([...large.values()].filter(r => path.endsWith('issue') || r.fields.status.id === '14'));
       case '/jira/secure/attachment/88/chart.png':
         return res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
       case '/jira/secure/attachment/89/private.png': return json({}, 403);
-      case '/search': return json({ issues: [...rows.values()] });
+      case '/search': {
+        if (url.searchParams.get('maxResults') !== '0') return json({ issues: [...rows.values()] });
+        const parent = /^cf\[17891\] = (\w+-\d+) AND issuetype in standardIssueTypes\(\)/.exec(jql)?.[1];
+        if (!parent) return json({}, 400);
+        const members = [...rows.values()].filter(r => r.fields[link] === parent && !r.fields.issuetype.subtask);
+        return json({ total: members.filter(r => !jql.includes('statusCategory = Done') || r.fields.status.id === '13').length, issues: [] });
+      }
     }
     const configId = /^\/board\/(\d+)\/configuration$/.exec(path)?.[1];
     if (configId) {
@@ -180,15 +210,18 @@ export async function simulator(single = false) {
       const board = boards[Number(configId) - 1];
       return json({ ...board, type: configId === '2' ? undefined : board.type,
         subQuery: { query: 'fixVersion in unreleasedVersions() OR fixVersion is EMPTY' },
-        columnConfig: { columns: [
+        columnConfig: { columns: (configId === '7' ? [
+          { name: 'Backlog', statuses: [statuses[4]] }, { name: 'Current', statuses: statuses.slice(5) },
+          { name: 'Done', statuses: [statuses[3]] },
+        ] : [
           { name: 'Ready', statuses: [statuses[0]] }, { name: 'Doing', statuses: statuses.slice(1, 3) },
           { name: 'Done', statuses: [statuses[3]] },
-        ].map(c => ({ ...c, statuses: c.statuses.map(({ id }) => ({ id })) })) } });
+        ]).map(c => ({ ...c, statuses: c.statuses.map(({ id }) => ({ id })) })) } });
     }
     const epic = /^\/epic\/([\w-]+)\/issue$/.exec(path)?.[1];
     if (epic) {
       const members = [...rows.values()].filter(r => r.fields[link] === epic);
-      return page(cards(members.length ? [...members, members[0]] : []), 'issues');
+      return issues(members.length ? [...members, members[0]] : [], members.length > 100 ? 100 : 2);
     }
     const create = /^\/issue\/createmeta\/(\w+)\/issuetypes(?:\/(\d+))?$/.exec(path);
     if (create) return page(create[2] ? fields(create[1], create[2]) : types);
@@ -213,7 +246,7 @@ export async function simulator(single = false) {
       return success({ id: row.id, key: row.key });
     }
     const match = /^\/issue\/([\w-]+)(?:\/(\w+)(?:\/(\d+))?)?$/.exec(path);
-    const row = match && rows.get(match[1]);
+    const row = match && (rows.get(match[1]) ?? large.get(match[1]));
     if (!match || !row) return json({}, 404);
     const f = row.fields;
     switch (match[2]) {
@@ -259,6 +292,6 @@ export async function simulator(single = false) {
   const port = (server.address() as AddressInfo).port;
   const token = `loopback:${port}:${randomUUID()}`;
   const site = `http://127.0.0.1:${port}/jira`;
-  return { token, site, config, requests, issue, rows, messages, change, writes: () => requests.filter(r => r.method !== 'GET'),
+  return { token, site, config, requests, issue, rows, extraSprint, extraBoards, messages, change, writes: () => requests.filter(r => r.method !== 'GET'),
     close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
 }

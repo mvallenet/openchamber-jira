@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { operations } from '../service/operations.ts';
 import { destination } from '../service/http.ts';
-import { planLabels, type Board, type Connection, type Form, type Issue, type Page, type Saved, type Work } from '../shared.ts';
+import { planLabels, type Board, type Children, type Connection, type Form, type Issue, type Page, type Saved, type Work } from '../shared.ts';
 import { simulator, statuses } from './simulator.ts';
 
 async function setup(t: TestContext) {
@@ -101,13 +101,18 @@ test('unauthorized paths, attachment escapes, redirects, access failures, loss a
 
 test('board and Epic reads paginate, deduplicate, handle parallel sprints and expose partial coverage', async t => {
   const { sim, call, issue } = await setup(t);
-  assert.equal((await call<Page<Board>>('/boards')).items.length, 6);
+  assert.equal((await call<Page<Board>>('/boards')).items.length, 7);
   const current = await call<Work>('/work', { board: 1 });
-  assert.equal(current.items.length, 10);
+  assert.equal(current.items.length, 6);
+  assert(!current.items.some(i => i.status.statusCategory.key === 'done'));
+  assert.equal((await call<Work>('/work', { board: 1, epics: true })).items.length, 10);
+  assert.deepEqual((await call<Work>('/work', { board: 1, mine: true })).items.map(i => i.key), ['DOM-1']);
   assert.deepEqual(current.statuses.map(s => s.id), ['10', '11', '12', '13']);
   assert.equal(current.scope, 'Sprint 42 · Operations · Docs');
   const backlog = await call<Work>('/work', { board: 1, backlog: true });
   assert.deepEqual(backlog.items.map(i => i.key), ['DOM-51', 'DOM-11', 'DOM-52']);
+  assert(sim.requests.filter(r => r.path.endsWith('/backlog') || r.path.endsWith('/43/issue'))
+    .every(r => new URLSearchParams(r.query).get('jql')?.includes('statusCategory != Done')));
   assert((await call<Work>('/work', { board: 2 })).items.some(i => i.key === 'DOM-1'));
   const children = (await issue('DOM-10')).children!;
   assert.equal(children.partial, false);
@@ -125,10 +130,74 @@ test('board and Epic reads paginate, deduplicate, handle parallel sprints and ex
   assert.equal(sim.writes().length, 0);
 });
 
+test('5,000 issues: filter before paging, spend 100 rows at most, and continue into backlog last', async t => {
+  const { sim, call } = await setup(t);
+  const read = (cursor?: Work['next']) => call<Work>('/work', { board: 7, cursor });
+  const queries = () => sim.requests.filter(r => r.path === '/board/7/issue').map(r => new URLSearchParams(r.query));
+  const first = await read();
+  assert.equal(first.items.length, 100);
+  assert(first.next && !first.partial);
+  assert.deepEqual(new Set(first.items.map(i => i.status.name)), new Set(['To Do', 'In Progress', 'Need Review']));
+  assert.equal(queries().length, 1);
+  assert.equal(queries()[0].get('maxResults'), '100');
+  assert.match(queries()[0].get('jql')!, /statusCategory != Done AND \(fixVersion .* OR .*EMPTY\) AND status in \(15,16,17\)/);
+  const second = await read(first.next);
+  assert.equal(second.items.length, 100);
+  assert.equal(second.items.findIndex(i => i.status.id === '14'), 25);
+  assert.deepEqual(queries().slice(1).map(q => [q.get('startAt'), q.get('maxResults')]), [['100', '100'], ['0', '75']]);
+  const third = await read(second.next);
+  assert.equal(third.next, undefined);
+  assert.equal(third.items.length, 45);
+  assert.equal(new Set([...first.items, ...second.items, ...third.items].map(i => i.id)).size, 245);
+  const epics = await call<Work>('/work', { board: 7, epics: true });
+  assert.equal(epics.items.length, 100);
+  assert(epics.next && epics.items.every(i => i.status.id === '13'));
+  await assert.rejects(call('/work', { board: 7, cursor: { ...first.next, startAt: -1 } }));
+  await assert.rejects(call('/work', { board: 7, cursor: { source: 'other', startAt: 0 } }), /Board changed/);
+});
+
+test('a continuation can cross active sprints without resetting the 100-issue budget', async t => {
+  const { sim, call } = await setup(t);
+  for (let i = 0; i < 96; i++) sim.extraSprint.push({ ...sim.issue, key: `EX-${i + 1}`, id: String(1000 + i) });
+  const first = await call<Work>('/work', { board: 1 });
+  assert.equal(first.items.length, 100);
+  assert.equal(first.items.at(-1)?.sprint, 'Operations');
+  assert.equal(new URLSearchParams(sim.requests.at(-1)?.query).get('maxResults'), '1');
+  assert(first.next);
+  const last = await call<Work>('/work', { board: 1, cursor: first.next });
+  assert.deepEqual(last.items.map(i => i.key), ['DOC-1', 'DOC-2']);
+  assert.equal(last.next, undefined);
+});
+
+test('large Epics count every direct child without fetching every page', async t => {
+  const { sim, issue, call } = await setup(t);
+  for (let i = 0; i < 105; i++) {
+    const key = `EX-${i + 1}`;
+    sim.rows.set(key, { ...sim.issue, key, id: String(1000 + i) });
+  }
+  const children = (await issue('DOM-10')).children!;
+  assert.deepEqual(children.progress, { done: 6, total: 113 });
+  assert.equal(children.next, 100);
+  assert.equal(sim.requests.filter(r => r.path === '/epic/DOM-10/issue').length, 1);
+  const last = await call<Children>('/children', { key: 'DOM-10', startAt: children.next });
+  assert.equal(last.next, undefined);
+  assert.equal(new Set([...children.items, ...last.items].map(child => child.id)).size, 113);
+});
+
+test('search finds a board beyond the initial results without reading the full directory', async t => {
+  const { sim, call } = await setup(t);
+  for (let i = 0; i < 150; i++) sim.extraBoards.push({ id: 8 + i, name: `Team ${i}`, type: 'scrum' });
+  const first = await call<Page<Board>>('/boards');
+  assert.equal(first.next, 2);
+  const matches = await call<Page<Board>>('/boards', { name: 'team 149' });
+  assert.deepEqual(matches.items.map(b => b.id), [157]);
+  assert.equal(sim.requests.filter(r => r.path === '/board').length, 2);
+});
+
 test('concurrent reads share the same requests, then back off on 429', async t => {
   const { sim, call } = await setup(t);
   await Promise.all([call('/boards'), call('/boards')]);
-  assert.equal(sim.requests.filter(r => r.path === '/board').length, 3);
+  assert.equal(sim.requests.filter(r => r.path === '/board').length, 4);
   sim.config.rateLimit = true;
   await assert.rejects(call('/boards'), /rate limit/);
   const before = sim.requests.length;
